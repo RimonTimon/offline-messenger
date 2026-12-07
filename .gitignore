@@ -1,0 +1,21 @@
+# Gradle & Build outputs
+.gradle/
+.kotlin/
+.build-outputs/
+build/
+app/build/
+captures/
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# Local IDE & environment files
+.idea/
+*.iml
+.DS_Store
+local.properties
+.env
+
+# Generated keystore (decoded from debug.keystore.base64 during build)
+debug.keystore
