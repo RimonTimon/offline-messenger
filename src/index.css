@@ -1,0 +1,419 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-brand: "Outfit", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --color-hub-canvas: #F6F7F9;
+  --color-hub-sidebar: #FFFFFF;
+  --color-hub-surface: #F0F2F5;
+  --color-hub-elevated: #FFFFFF;
+  --color-hub-border: #E6E8EC;
+  --color-hub-ink: #111827;
+  --color-hub-muted: #65676B;
+  --color-hub-accent: #007AFF;
+  --color-hub-accent-hover: #0063D1;
+  --color-hub-accent-soft: #EBF4FF;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    -webkit-user-select: none;
+    -moz-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    font-family: var(--font-sans);
+    background-color: #F6F7F9;
+    color: #111827;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"] {
+    -webkit-user-select: text;
+    -moz-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+
+  button,
+  a,
+  [role="button"],
+  [role="switch"],
+  input,
+  textarea {
+    touch-action: manipulation;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  [role="button"]:focus-visible,
+  [role="switch"]:focus-visible {
+    outline: 2px solid #007AFF;
+    outline-offset: 2px;
+  }
+
+  html.dark,
+  html.dark body,
+  html.dark #root {
+    background-color: #0E1117;
+    color: #E9EDF2;
+  }
+}
+
+/* Default Chat Wallpaper (Light & Dark themes swap automatically) */
+.chat-wallpaper-surface {
+  background-color: #EEF1F5;
+  background-image: url('/assets/aistudio/1795502261448_8523589b.jpg');
+  background-size: cover;
+  background-repeat: no-repeat;
+  background-position: center center;
+}
+
+html.dark .chat-wallpaper-surface {
+  background-color: #0E1117;
+  background-image: url('/assets/aistudio/1795502287440_6d415e74.jpg');
+  background-size: cover;
+  background-repeat: no-repeat;
+  background-position: center center;
+}
+
+/* Comfortable Eye-Friendly Dark Theme Surface & Ink Pairing */
+html.dark .bg-\[\#F6F7F9\],
+html.dark .bg-\[\#F5F7FA\],
+html.dark .bg-\[\#F4F6F9\] {
+  background-color: #0E1117 !important;
+}
+
+html.dark .bg-white:not(.preserve-white) {
+  background-color: #161B22 !important;
+}
+
+html.dark .bg-white\/95:not(.preserve-white) {
+  background-color: rgba(22, 27, 34, 0.94) !important;
+}
+
+html.dark .bg-white\/90:not(.preserve-white) {
+  background-color: rgba(22, 27, 34, 0.9) !important;
+}
+
+html.dark .bg-\[\#F8FAFC\] {
+  background-color: #1B212A !important;
+}
+
+html.dark .bg-\[\#F0F2F5\],
+html.dark .bg-\[\#EFF2F7\],
+html.dark .bg-\[\#F1F5F9\],
+html.dark .bg-\[\#EEF2F6\] {
+  background-color: #21262D !important;
+}
+
+html.dark .bg-\[\#EBF4FF\],
+html.dark .bg-\[\#E6F4F3\] {
+  background-color: #152942 !important;
+}
+
+html.dark .bg-\[\#ECFDF5\] {
+  background-color: #112A22 !important;
+}
+
+html.dark .bg-\[\#CBD5E1\] {
+  background-color: #363D48 !important;
+}
+
+html.dark .hover\:bg-\[\#F8FAFC\]:hover,
+html.dark .hover\:bg-\[\#F6F7F9\]:hover,
+html.dark .hover\:bg-\[\#F5F7FA\]:hover {
+  background-color: #1C222B !important;
+}
+
+html.dark .hover\:bg-\[\#F0F2F5\]:hover,
+html.dark .hover\:bg-\[\#EFF2F7\]:hover,
+html.dark .hover\:bg-\[\#F1F5F9\]:hover {
+  background-color: #262D38 !important;
+}
+
+html.dark .active\:bg-\[\#F0F2F5\]:active,
+html.dark .active\:bg-\[\#EFF2F7\]:active,
+html.dark .active\:bg-\[\#F1F5F9\]:active,
+html.dark .active\:bg-\[\#E2E8F0\]:active {
+  background-color: #2B3340 !important;
+}
+
+html.dark .hover\:bg-\[\#EBF4FF\]:hover,
+html.dark .hover\:bg-\[\#DCEBFF\]:hover,
+html.dark .hover\:bg-\[\#E6F4F3\]:hover {
+  background-color: #1B3554 !important;
+}
+
+html.dark .focus-within\:bg-white:focus-within {
+  background-color: #1C222B !important;
+}
+
+html.dark .border-\[\#E6E8EC\],
+html.dark .md\:border-\[\#E6E8EC\],
+html.dark .border-\[\#E5E9F0\],
+html.dark .md\:border-\[\#E5E9F0\],
+html.dark .border-\[\#E2E8F0\],
+html.dark .md\:border-\[\#E2E8F0\] {
+  border-color: #282E37 !important;
+}
+
+html.dark .border-\[\#C5DFFF\] {
+  border-color: #22426A !important;
+}
+
+html.dark .border-\[\#CBD5E1\] {
+  border-color: #363D48 !important;
+}
+
+html.dark .border-\[\#F0F3F7\],
+html.dark .border-\[\#F0F2F5\],
+html.dark .border-\[\#F1F5F9\] {
+  border-color: #222831 !important;
+}
+
+html.dark .border-white:not(.preserve-white) {
+  border-color: #161B22 !important;
+}
+
+html.dark .divide-\[\#E6E8EC\] > :not(:last-child),
+html.dark .divide-\[\#E5E9F0\] > :not(:last-child),
+html.dark .divide-\[\#E2E8F0\] > :not(:last-child) {
+  border-color: #282E37 !important;
+}
+
+html.dark .divide-\[\#F0F2F5\] > :not(:last-child),
+html.dark .divide-\[\#F0F3F7\] > :not(:last-child),
+html.dark .divide-\[\#F1F5F9\] > :not(:last-child) {
+  border-color: #222831 !important;
+}
+
+html.dark .ring-\[\#C5DFFF\],
+html.dark .ring-\[\#D5ECEA\] {
+  --tw-ring-color: rgba(148, 163, 184, 0.16) !important;
+}
+
+html.dark .ring-white {
+  --tw-ring-color: #161B22 !important;
+}
+
+html.dark .ring-\[\#F6F7F9\],
+html.dark .ring-\[\#F5F7FA\],
+html.dark .ring-\[\#F4F6F9\] {
+  --tw-ring-color: #0E1117 !important;
+}
+
+html.dark .text-\[\#111827\],
+html.dark .text-\[\#0F172A\] {
+  color: #E9EDF2 !important;
+}
+
+html.dark .text-\[\#1E293B\] {
+  color: #DCE2EA !important;
+}
+
+html.dark .text-\[\#334155\] {
+  color: #C4CCD6 !important;
+}
+
+html.dark .text-\[\#475569\] {
+  color: #A4AEBC !important;
+}
+
+html.dark .text-\[\#65676B\],
+html.dark .text-\[\#64748B\] {
+  color: #9CA3AF !important;
+}
+
+html.dark .text-\[\#8A8D91\],
+html.dark .text-\[\#94A3B8\] {
+  color: #788290 !important;
+}
+
+html.dark .hover\:text-\[\#111827\]:hover,
+html.dark .hover\:text-\[\#0F172A\]:hover {
+  color: #F3F6FA !important;
+}
+
+html.dark .text-\[\#007AFF\],
+html.dark .text-\[\#0D7A72\] {
+  color: #4DA3FF !important;
+}
+
+/* Keep switch knobs, voice buttons inside blue bubbles, and scannable QR canvases crisp white in dark mode */
+html.dark [role="switch"] > span {
+  background-color: #FFFFFF !important;
+}
+
+html.dark .qr-white-surface,
+html.dark .preserve-white {
+  background-color: #FFFFFF !important;
+}
+
+/* Smooth GPU-accelerated tab & panel transitions */
+@keyframes tab-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.tab-fade-enter {
+  animation: tab-fade-in 170ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes panel-fade-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.panel-fade-enter {
+  animation: panel-fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes sheet-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.sheet-slide-up {
+  animation: sheet-slide-up 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Subtle scrollbars */
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.22) transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.22);
+  border-radius: 9999px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(100, 116, 139, 0.4);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Prevent page scrolling/zooming while finger drawing on mobile */
+.canvas-touch-lock {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Prevent text selection and native copy/callout menus on chat messages */
+.no-message-select,
+.no-message-select * {
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@keyframes splash-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.splash-progress-bar {
+  animation: splash-slide 0.75s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes watch-reaction-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.92);
+  }
+  16% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-14px) scale(0.96);
+  }
+}
+
+.watch-reaction-float {
+  animation: watch-reaction-rise 2.6s ease-out forwards;
+}

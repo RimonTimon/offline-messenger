@@ -1,0 +1,13 @@
+{
+  "appId": "com.offlineconnect.hub",
+  "appName": "letter",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#0E1117"
+  },
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Offline Connect Hub",
+  "description": "Offline local-hotspot communication platform for instant peer-to-peer messaging, high-speed LAN file transfers, walkie-talkie push-to-talk, shared clipboard, and local WebRTC calls without internet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
