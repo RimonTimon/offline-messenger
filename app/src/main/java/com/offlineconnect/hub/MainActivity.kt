@@ -106,6 +106,9 @@ private fun OfflineConnectAppRoot(
     val watchVideoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.setWatchPartyVideoUri(uri)
     }
+    val videoWallVideoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.setVideoWallVideoUri(uri)
+    }
     val generalFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.sendFileUri(uri, pendingPhotoTargetPeer, pendingPhotoTargetGroup)
     }
@@ -186,6 +189,7 @@ private fun OfflineConnectAppRoot(
                     onStartVoiceNote = { ensureAudioPermission { vm.startVoiceNoteRecording() } },
                     onStartWalkie = { gid -> ensureAudioPermission { vm.startWalkieTalkie(gid) } },
                     onPickWatchVideo = { watchVideoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                    onPickVideoWallVideo = { videoWallVideoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                     onPickMusicAudio = { musicAudioPicker.launch(arrayOf("audio/*")) },
                     onPickDownloadFolder = { downloadFolderPicker.launch(null) }
                 )
@@ -409,6 +413,7 @@ private fun MainShellLayout(
     onStartVoiceNote: () -> Unit,
     onStartWalkie: (String) -> Unit,
     onPickWatchVideo: () -> Unit,
+    onPickVideoWallVideo: () -> Unit,
     onPickMusicAudio: () -> Unit,
     onPickDownloadFolder: () -> Unit
 ) {
@@ -429,6 +434,27 @@ private fun MainShellLayout(
                 onReaction = vm::watchReaction,
                 onInvitePeers = vm::watchInvitePeers,
                 onClearVideo = vm::watchClear,
+                onBack = vm::closeFeature
+            )
+            return
+        }
+        FeatureDestination.VIDEO_WALL -> {
+            VideoWallScreen(
+                ui = ui,
+                serverNowProvider = vm.ws::getEstimatedServerNow,
+                onPickVideo = onPickVideoWallVideo,
+                onUpdateConfig = vm::updateVideoWallConfig,
+                onAutoArrange = vm::autoArrangeVideoWallGrid,
+                onAssignTile = vm::assignDeviceToVideoWallTile,
+                onFlashTile = vm::videoWallFlashTile,
+                onPlay = vm::videoWallPlay,
+                onPause = vm::videoWallPause,
+                onSeek = vm::videoWallSeek,
+                onChangeRate = vm::videoWallRate,
+                onResync = vm::videoWallResync,
+                onTileReady = vm::notifyVideoWallTileReady,
+                onInviteAll = vm::videoWallInviteAllPeers,
+                onClearVideo = vm::videoWallClear,
                 onBack = vm::closeFeature
             )
             return
@@ -482,19 +508,6 @@ private fun MainShellLayout(
                 onSetTorchHardware = { vm.bridge.setTorchEnabled(it) },
                 onUpdateConfig = vm::updateLightShow,
                 onSetFullscreen = vm::setLightShowFullscreen,
-                onBack = vm::closeFeature
-            )
-            return
-        }
-        FeatureDestination.CLIPBOARD -> {
-            UniversalClipboardScreen(
-                items = ui.clipboardItems,
-                isHost = ui.role == DeviceRole.HOST,
-                myDeviceId = ui.profile.deviceId,
-                onAdd = vm::addClipboardItem,
-                onCopy = { vm.bridge.copyToClipboard("Shared Clip", it); vm.showToast("Copied to clipboard") },
-                onDelete = vm::deleteClipboardItem,
-                onClearAll = vm::clearClipboard,
                 onBack = vm::closeFeature
             )
             return
@@ -596,7 +609,6 @@ private fun MainShellLayout(
                             onSearchChanged = vm::setSearchQuery,
                             onOpenGroup = vm::openGroupChat,
                             onOpenPeer = vm::openPeerChat,
-                            onOpenClipboard = { vm.openFeature(FeatureDestination.CLIPBOARD) },
                             onOpenQuickQr = { vm.updateModals { it.copy(showQuickQr = true) } },
                             onOpenScanner = vm::openQrScanner,
                             onOpenCreateGroup = { vm.updateModals { it.copy(showCreateGroup = true) } },
@@ -700,7 +712,6 @@ private fun MainShellLayout(
                     onSearchChanged = vm::setSearchQuery,
                     onOpenGroup = vm::openGroupChat,
                     onOpenPeer = vm::openPeerChat,
-                    onOpenClipboard = { vm.openFeature(FeatureDestination.CLIPBOARD) },
                     onOpenQuickQr = { vm.updateModals { it.copy(showQuickQr = true) } },
                     onOpenScanner = vm::openQrScanner,
                     onOpenCreateGroup = { vm.updateModals { it.copy(showCreateGroup = true) } },

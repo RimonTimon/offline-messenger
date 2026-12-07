@@ -18,7 +18,6 @@
     <string name="cd_send">Send message</string>
     <string name="cd_qr_code">Show Host QR</string>
     <string name="cd_new_group">Create new group</string>
-    <string name="cd_clipboard">Shared Clipboard</string>
     <string name="cd_voice_note">Record voice note</string>
     <string name="cd_attach_file">Attach file</string>
     <string name="cd_attach_photo">Attach photo</string>

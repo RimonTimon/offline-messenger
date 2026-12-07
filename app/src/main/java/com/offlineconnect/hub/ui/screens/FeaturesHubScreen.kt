@@ -7,11 +7,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,11 +57,11 @@ fun FeaturesHubScreen(
     val features = remember {
         listOf(
             FeatureCardMeta(FeatureDestination.WATCH_PARTY, "Watch Party", "Synchronized local cinema & reactions", Icons.Default.Movie, Color(0xFF7C3AED)),
+            FeatureCardMeta(FeatureDestination.VIDEO_WALL, "Video Wall", "Combine 2–8 phones into 1 big screen", Icons.Default.Dashboard, Color(0xFF4F46E5)),
             FeatureCardMeta(FeatureDestination.SYNC_MUSIC, "Sync Music", "Multi-phone synced audio & 124 BPM beat", Icons.Default.MusicNote, Color(0xFF0D9488)),
             FeatureCardMeta(FeatureDestination.MULTI_CAM, "Multi-Cam", "Simultaneous multi-device photo capture", Icons.Default.Cameraswitch, Color(0xFFE11D48)),
             FeatureCardMeta(FeatureDestination.CCTV_ROOM, "CCTV Room", "Host multi-camera live monitor grid", Icons.Default.Security, Color(0xFFD97706), hostOnly = true),
-            FeatureCardMeta(FeatureDestination.LIGHT_SYNC, "Light Sync", "Synchronized strobe, rainbow & flashlight", Icons.Default.AutoAwesome, Color(0xFF007AFF)),
-            FeatureCardMeta(FeatureDestination.CLIPBOARD, "Shared Clipboard", "Instant LAN copy-paste across devices", Icons.Default.ContentPaste, Color(0xFF059669))
+            FeatureCardMeta(FeatureDestination.LIGHT_SYNC, "Light Sync", "Synchronized strobe, rainbow & flashlight", Icons.Default.AutoAwesome, Color(0xFF007AFF))
         )
     }
 
@@ -143,117 +141,6 @@ fun FeaturesHubScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                             Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun UniversalClipboardScreen(
-    items: List<ClipboardEntry>,
-    isHost: Boolean,
-    myDeviceId: String,
-    onAdd: (String) -> Unit,
-    onCopy: (String) -> Unit,
-    onDelete: (String) -> Unit,
-    onClearAll: () -> Unit,
-    onBack: () -> Unit
-) {
-    BackHandler(onBack = onBack)
-    val colors = LocalHubColors.current
-    var draft by remember { mutableStateOf("") }
-
-    Scaffold(
-        containerColor = colors.canvasBackground,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = {
-            TopAppBar(
-                title = { Text("Shared Clipboard") },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("clipboard_back_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    if (isHost && items.isNotEmpty()) {
-                        IconButton(onClick = onClearAll, modifier = Modifier.testTag("clipboard_clear_button")) {
-                            Icon(Icons.Default.DeleteSweep, contentDescription = "Clear all clips")
-                        }
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .imePadding()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    placeholder = { Text("Paste text or link to share with LAN...") },
-                    maxLines = 3,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("clipboard_input")
-                )
-                Button(
-                    onClick = {
-                        if (draft.isNotBlank()) {
-                            onAdd(draft)
-                            draft = ""
-                        }
-                    },
-                    enabled = draft.isNotBlank(),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 52.dp)
-                        .testTag("clipboard_add_button")
-                ) {
-                    Text("Share")
-                }
-            }
-
-            if (items.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No shared clips yet", style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
-                }
-            } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
-                    items(items, key = { it.id }) { clip ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = colors.surfaceElevated,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, colors.divider, RoundedCornerShape(16.dp))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(clip.authorName, style = MaterialTheme.typography.labelMedium, color = colors.brandAccent)
-                                    Text(clip.text, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                                }
-                                IconButton(onClick = { onCopy(clip.text) }) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy clip")
-                                }
-                                if (isHost || clip.authorId == myDeviceId) {
-                                    IconButton(onClick = { onDelete(clip.id) }) {
-                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete clip", tint = colors.dangerAccent)
-                                    }
-                                }
-                            }
                         }
                     }
                 }

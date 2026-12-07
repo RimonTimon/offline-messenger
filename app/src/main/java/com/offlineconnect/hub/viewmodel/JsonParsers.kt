@@ -1,7 +1,6 @@
 package com.offlineconnect.hub.viewmodel
 
 import com.offlineconnect.hub.model.CanvasStroke
-import com.offlineconnect.hub.model.ClipboardEntry
 import com.offlineconnect.hub.model.DirectMessage
 import com.offlineconnect.hub.model.FileTransfer
 import com.offlineconnect.hub.model.GroupCallParticipant
@@ -16,6 +15,9 @@ import com.offlineconnect.hub.model.Peer
 import com.offlineconnect.hub.model.ReplySnippet
 import com.offlineconnect.hub.model.SyncMusicPlaybackState
 import com.offlineconnect.hub.model.SyncMusicTrack
+import com.offlineconnect.hub.model.VideoWallConfig
+import com.offlineconnect.hub.model.VideoWallPlaybackState
+import com.offlineconnect.hub.model.VideoWallVideo
 import com.offlineconnect.hub.model.VoiceNote
 import com.offlineconnect.hub.model.WatchPartyPlaybackState
 import com.offlineconnect.hub.model.WatchPartyReaction
@@ -198,16 +200,6 @@ object JsonParsers {
         )
     }
 
-    fun parseClipboardEntry(obj: JSONObject): ClipboardEntry {
-        return ClipboardEntry(
-            id = obj.optString("id", "clip-${System.currentTimeMillis()}"),
-            text = obj.optString("text", ""),
-            authorId = obj.optString("senderId", obj.optString("authorId", "")),
-            authorName = obj.optString("senderName", obj.optString("authorName", "Peer")),
-            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
-        )
-    }
-
     fun parseMultiCamParticipant(obj: JSONObject): MultiCamParticipant {
         val name = obj.optString("peerName", obj.optString("name", "Camera"))
         val initials = name.trim().split(Regex("\\s+")).take(2).mapNotNull { it.firstOrNull()?.uppercaseChar() }.joinToString("").ifEmpty { "C" }
@@ -329,6 +321,97 @@ object JsonParsers {
             senderId = obj.optString("senderId", ""),
             senderName = obj.optString("senderName", "Peer"),
             createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+        )
+    }
+
+    fun parseVideoWallConfig(obj: JSONObject?): VideoWallConfig {
+        if (obj == null) return VideoWallConfig()
+        val assignObj = obj.optJSONObject("assignments")
+        val assignments = buildMap {
+            if (assignObj != null) {
+                val keys = assignObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val idx = key.toIntOrNull() ?: continue
+                    val devId = assignObj.optString(key, "")
+                    if (devId.isNotBlank() && devId != "null") put(idx, devId)
+                }
+            }
+        }
+        return VideoWallConfig(
+            cols = obj.optInt("cols", 2).coerceIn(1, 4),
+            rows = obj.optInt("rows", 1).coerceIn(1, 4),
+            orientation = obj.optString("orientation", "landscape").let {
+                if (it == "portrait") "portrait" else "landscape"
+            },
+            bezelPercent = obj.optDouble("bezelPercent", 2.0).coerceIn(0.0, 8.0),
+            deliveryMode = obj.optString("deliveryMode", "auto").let {
+                when (it) {
+                    "precache", "live" -> it
+                    else -> "auto"
+                }
+            },
+            includeHostAsTile = obj.optBoolean("includeHostAsTile", false),
+            audioMode = obj.optString("audioMode", "host").let {
+                when (it) {
+                    "host", "tile", "all", "muted" -> it
+                    else -> "host"
+                }
+            },
+            audioTileIndex = obj.optInt("audioTileIndex", 0).coerceAtLeast(0),
+            assignments = assignments
+        )
+    }
+
+    fun videoWallConfigToJson(config: VideoWallConfig): JSONObject {
+        val assignObj = JSONObject()
+        config.assignments.forEach { (idx, devId) ->
+            if (devId.isNotBlank()) assignObj.put(idx.toString(), devId)
+        }
+        return JSONObject()
+            .put("cols", config.cols.coerceIn(1, 4))
+            .put("rows", config.rows.coerceIn(1, 4))
+            .put("orientation", config.orientation)
+            .put("bezelPercent", config.bezelPercent.coerceIn(0.0, 8.0))
+            .put("deliveryMode", config.deliveryMode)
+            .put("includeHostAsTile", config.includeHostAsTile)
+            .put("audioMode", config.audioMode)
+            .put("audioTileIndex", config.audioTileIndex.coerceAtLeast(0))
+            .put("assignments", assignObj)
+    }
+
+    fun parseVideoWallState(obj: JSONObject): VideoWallPlaybackState {
+        val vidObj = obj.optJSONObject("video")
+        val video = if (vidObj != null) {
+            VideoWallVideo(
+                videoId = vidObj.optString("videoId", ""),
+                title = vidObj.optString("title", "Video Wall"),
+                mimeType = vidObj.optString("mimeType", "video/mp4"),
+                sizeBytes = vidObj.optLong("sizeBytes", 0L),
+                durationSec = vidObj.optDouble("durationSec", 0.0),
+                streamPath = vidObj.optString("streamPath", "")
+            )
+        } else null
+
+        fun parseStringArray(arr: JSONArray?): List<String> = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i, "").takeIf { it.isNotBlank() && it != "null" }?.let { add(it) }
+                }
+            }
+        }
+
+        return VideoWallPlaybackState(
+            video = video,
+            config = parseVideoWallConfig(obj.optJSONObject("config")),
+            playing = obj.optBoolean("playing", false),
+            startAtServerMs = obj.optLong("startAtServerMs", 0L),
+            offsetSec = obj.optDouble("offsetSec", 0.0),
+            playbackRate = obj.optDouble("playbackRate", 1.0),
+            updatedAtServerMs = obj.optLong("updatedAtServerMs", 0L),
+            hostDeviceId = obj.optString("hostDeviceId", "").takeIf { it.isNotBlank() && it != "null" },
+            joinedPeerIds = parseStringArray(obj.optJSONArray("joinedPeerIds")),
+            readyPeerIds = parseStringArray(obj.optJSONArray("readyPeerIds"))
         )
     }
 

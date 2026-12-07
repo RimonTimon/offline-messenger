@@ -141,15 +141,6 @@ data class CanvasStroke(
 )
 
 @Serializable
-data class ClipboardEntry(
-    val id: String,
-    val text: String,
-    val authorId: String,
-    val authorName: String,
-    val createdAt: Long = System.currentTimeMillis()
-)
-
-@Serializable
 data class MultiCamParticipant(
     val peerId: String,
     val name: String,
@@ -237,6 +228,43 @@ data class WatchPartyReaction(
     val senderId: String = "",
     val senderName: String = "Peer",
     val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class VideoWallVideo(
+    val videoId: String,
+    val title: String,
+    val mimeType: String = "video/mp4",
+    val sizeBytes: Long = 0L,
+    val durationSec: Double = 0.0,
+    val streamPath: String = ""
+)
+
+@Serializable
+data class VideoWallConfig(
+    val cols: Int = 2,
+    val rows: Int = 1,
+    val orientation: String = "landscape", // landscape | portrait
+    val bezelPercent: Double = 2.0,        // 0.0..8.0
+    val deliveryMode: String = "auto",     // auto | precache | live
+    val includeHostAsTile: Boolean = false,
+    val audioMode: String = "host",        // host | tile | all | muted
+    val audioTileIndex: Int = 0,
+    val assignments: Map<Int, String> = emptyMap() // tileIndex -> deviceId
+)
+
+@Serializable
+data class VideoWallPlaybackState(
+    val video: VideoWallVideo? = null,
+    val config: VideoWallConfig = VideoWallConfig(),
+    val playing: Boolean = false,
+    val startAtServerMs: Long = 0L,
+    val offsetSec: Double = 0.0,
+    val playbackRate: Double = 1.0,
+    val updatedAtServerMs: Long = 0L,
+    val hostDeviceId: String? = null,
+    val joinedPeerIds: List<String> = emptyList(),
+    val readyPeerIds: List<String> = emptyList()
 )
 
 @Serializable
@@ -346,7 +374,7 @@ data class ForwardablePayload(
 )
 
 enum class GroupActivityKey {
-    CLIPBOARD, MULTICAM, LIGHTSHOW, SYNCMUSIC, WATCHPARTY, CCTV
+    MULTICAM, LIGHTSHOW, SYNCMUSIC, WATCHPARTY, VIDEOWALL, CCTV
 }
 
 data class PendingActivityRequest(

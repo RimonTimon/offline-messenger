@@ -38,7 +38,7 @@ enum class AppScreen {
 }
 
 enum class FeatureDestination {
-    NONE, WATCH_PARTY, SYNC_MUSIC, MULTI_CAM, CCTV_ROOM, LIGHT_SYNC, CLIPBOARD
+    NONE, WATCH_PARTY, VIDEO_WALL, SYNC_MUSIC, MULTI_CAM, CCTV_ROOM, LIGHT_SYNC
 }
 
 data class ActiveModalState(
@@ -87,7 +87,6 @@ data class AppUiState(
     val mutedPeerIds: Set<String> = emptySet(),
     val peerNicknames: Map<String, String> = emptyMap(),
     val canvasStrokes: Map<String, List<CanvasStroke>> = emptyMap(),
-    val clipboardItems: List<ClipboardEntry> = emptyList(),
     val multiCamParticipants: List<MultiCamParticipant> = emptyList(),
     val multiCamCaptures: List<MultiCamMediaItem> = emptyList(),
     val multiCamArmed: Boolean = false,
@@ -100,6 +99,10 @@ data class AppUiState(
     val syncMusicChunkProgress: Float = 0f,
     val watchPartyState: WatchPartyPlaybackState = WatchPartyPlaybackState(),
     val watchPartyReactions: List<WatchPartyReaction> = emptyList(),
+    val videoWallState: VideoWallPlaybackState = VideoWallPlaybackState(),
+    val videoWallCacheProgress: Float? = null,
+    val videoWallCachedFilePath: String? = null,
+    val videoWallFlashUntilMs: Long = 0L,
     val cctvFeeds: Map<String, CctvCameraFeed> = emptyMap(),
     val cctvFrames: Map<String, Bitmap> = emptyMap(),
     val cctvStealthHostId: String? = null,
@@ -153,6 +156,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal var cctvVideoSendThrottleMs = 0L
     internal var groupVideoSendThrottleMs = 0L
     internal var toastJob: Job? = null
+    internal var videoWallCacheJob: Job? = null
 
     init {
         val initialProfile = prefs.loadUserProfile()
@@ -190,13 +194,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 createdAt = 0L,
                 pinned = true
             )
-            val mergedGroups = if (storedGroups.any { it.id == "group-broadcast" }) storedGroups else listOf(defaultGroup) + storedGroups
-            _ui.update {
-                it.copy(
-                    directMessages = dms,
+            val baseGroups = if (storedGroups.any { it.id == "group-broadcast" }) storedGroups else listOf(defaultGroup) + storedGroups
+            _ui.update { state ->
+                val mergedDms = dms.toMutableMap()
+                state.directMessages.forEach { (tid, liveList) ->
+                    val existing = mergedDms[tid].orEmpty()
+                    val byId = LinkedHashMap<String, DirectMessage>()
+                    existing.forEach { byId[it.id] = it }
+                    liveList.forEach { byId[it.id] = it }
+                    mergedDms[tid] = byId.values.sortedBy { it.createdAt }
+                }
+                val mergedGms = gms.toMutableMap()
+                state.groupMessages.forEach { (gid, liveList) ->
+                    val existing = mergedGms[gid].orEmpty()
+                    val byId = LinkedHashMap<String, GroupMessage>()
+                    existing.forEach { byId[it.id] = it }
+                    liveList.forEach { byId[it.id] = it }
+                    mergedGms[gid] = byId.values.sortedBy { it.createdAt }
+                }
+                val mergedGroups = (baseGroups + state.groups).distinctBy { it.id }
+                val mergedPeers = (state.peers + knownPeers).distinctBy { it.id }
+                state.copy(
+                    directMessages = mergedDms,
                     groups = mergedGroups,
-                    groupMessages = gms,
-                    peers = knownPeers
+                    groupMessages = mergedGms,
+                    peers = mergedPeers
                 )
             }
         }
@@ -421,10 +443,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 when (event) {
                     "connect" -> {
                         registerSelfOnSocket()
-                        ws.emit("clipboard:sync_request")
                         ws.emit("lightshow:sync_request")
                         ws.emit("music:sync_request")
                         ws.emit("watch:sync_request")
+                        ws.emit("videowall:sync_request")
                         ws.emit("multicam:sync_request")
                         ws.emit("gcall:sync_request")
                     }
@@ -946,10 +968,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openFeature(dest: FeatureDestination) {
+        if (dest == FeatureDestination.VIDEO_WALL) {
+            openVideoWallFeature()
+            return
+        }
         _ui.update { it.copy(activeFeature = dest, selectedPeerId = null, selectedGroupId = null) }
     }
 
     fun closeFeature() {
+        if (_ui.value.activeFeature == FeatureDestination.VIDEO_WALL) {
+            leaveVideoWallFeature()
+        }
         _ui.update { it.copy(activeFeature = FeatureDestination.NONE, lightShowFullscreen = false) }
     }
 

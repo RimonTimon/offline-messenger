@@ -21,27 +21,6 @@ import java.util.UUID
 
 internal fun MainViewModel.handleFeatureAndCallEvent(event: String, data: JSONObject) {
     when (event) {
-        // Universal Clipboard
-        "clipboard:state" -> {
-            val arr = data.optJSONArray("items") ?: JSONArray()
-            val items = (0 until arr.length()).mapNotNull { i ->
-                arr.optJSONObject(i)?.let { JsonParsers.parseClipboardEntry(it) }
-            }
-            _ui.update { it.copy(clipboardItems = items) }
-        }
-        "clipboard:added" -> {
-            val item = (data.optJSONObject("item") ?: data).let { JsonParsers.parseClipboardEntry(it) }
-            _ui.update { state ->
-                val list = listOf(item) + state.clipboardItems.filterNot { it.id == item.id }
-                state.copy(clipboardItems = list)
-            }
-        }
-        "clipboard:deleted" -> {
-            val id = data.optString("id", "")
-            _ui.update { it.copy(clipboardItems = it.clipboardItems.filterNot { c -> c.id == id }) }
-        }
-        "clipboard:cleared" -> _ui.update { it.copy(clipboardItems = emptyList()) }
-
         // Multi-Cam
         "multicam:state" -> {
             val parts = parseMultiCamParts(data.optJSONArray("participants"))
@@ -164,6 +143,9 @@ internal fun MainViewModel.handleFeatureAndCallEvent(event: String, data: JSONOb
                 state.copy(watchPartyReactions = list)
             }
         }
+
+        // Video Wall
+        "videowall:state", "videowall:invited", "videowall:flash" -> handleVideoWallEvent(event, data)
 
         // CCTV
         "cctv:start" -> {
@@ -596,21 +578,6 @@ fun MainViewModel.sendGroupCallVideoFrame(base64Jpeg: String) {
     ws.emit("gcall:video_frame", JSONObject().put("groupId", gid).put("frameBase64", base64Jpeg))
 }
 
-// --- Universal Clipboard ---
-fun MainViewModel.addClipboardItem(text: String) {
-    val clean = text.trim()
-    if (clean.isEmpty()) return
-    ws.emit("clipboard:add", JSONObject().put("text", clean))
-}
-
-fun MainViewModel.deleteClipboardItem(id: String) {
-    ws.emit("clipboard:delete", JSONObject().put("id", id))
-}
-
-fun MainViewModel.clearClipboard() {
-    ws.emit("clipboard:clear")
-}
-
 // --- Multi-Cam ---
 fun MainViewModel.joinMultiCam(armed: Boolean) {
     _ui.update { it.copy(multiCamArmed = armed) }
@@ -1007,11 +974,11 @@ fun MainViewModel.acceptPendingActivity() {
     val req = _ui.value.modals.pendingActivityRequest ?: return
     _ui.update { it.copy(modals = it.modals.copy(pendingActivityRequest = null)) }
     val dest = when (req.activity) {
-        GroupActivityKey.CLIPBOARD -> FeatureDestination.CLIPBOARD
         GroupActivityKey.MULTICAM -> FeatureDestination.MULTI_CAM
         GroupActivityKey.LIGHTSHOW -> FeatureDestination.LIGHT_SYNC
         GroupActivityKey.SYNCMUSIC -> FeatureDestination.SYNC_MUSIC
         GroupActivityKey.WATCHPARTY -> FeatureDestination.WATCH_PARTY
+        GroupActivityKey.VIDEOWALL -> FeatureDestination.VIDEO_WALL
         GroupActivityKey.CCTV -> FeatureDestination.CCTV_ROOM
     }
     openFeature(dest)

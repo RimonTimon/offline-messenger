@@ -513,7 +513,7 @@ public class HostForegroundService extends Service {
                 if (pm != null) {
                     wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OfflineHub::LocalServerWakeLock");
                     wakeLock.setReferenceCounted(false);
-                    wakeLock.acquire();
+                    wakeLock.acquire(6L * 60L * 60L * 1000L);
                 }
             }
             if (wifiLock == null) {

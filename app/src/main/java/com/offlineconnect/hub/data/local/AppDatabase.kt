@@ -2,6 +2,7 @@ package com.offlineconnect.hub.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -244,25 +245,25 @@ class PreferencesStore(context: Context) {
     }
 
     fun saveUserProfile(profile: UserProfile) {
-        prefs.edit().putString(KEY_PROFILE, json.encodeToString(profile)).apply()
+        prefs.edit { putString(KEY_PROFILE, json.encodeToString(profile)) }
     }
 
     fun isDarkMode(): Boolean = prefs.getBoolean(KEY_DARK_MODE, false)
 
     fun setDarkMode(dark: Boolean) {
-        prefs.edit().putBoolean(KEY_DARK_MODE, dark).apply()
+        prefs.edit { putBoolean(KEY_DARK_MODE, dark) }
     }
 
     fun loadMutedPeerIds(): Set<String> = prefs.getStringSet(KEY_MUTED_PEERS, emptySet())?.toSet() ?: emptySet()
 
     fun saveMutedPeerIds(ids: Set<String>) {
-        prefs.edit().putStringSet(KEY_MUTED_PEERS, ids).apply()
+        prefs.edit { putStringSet(KEY_MUTED_PEERS, ids) }
     }
 
     fun loadLeftGroupIds(): Set<String> = prefs.getStringSet(KEY_LEFT_GROUPS, emptySet())?.toSet() ?: emptySet()
 
     fun saveLeftGroupIds(ids: Set<String>) {
-        prefs.edit().putStringSet(KEY_LEFT_GROUPS, ids).apply()
+        prefs.edit { putStringSet(KEY_LEFT_GROUPS, ids) }
     }
 
     fun loadPeerNicknames(): Map<String, String> {
@@ -271,14 +272,16 @@ class PreferencesStore(context: Context) {
     }
 
     fun savePeerNicknames(map: Map<String, String>) {
-        prefs.edit().putString(KEY_PEER_NICKNAMES, json.encodeToString(map)).apply()
+        prefs.edit { putString(KEY_PEER_NICKNAMES, json.encodeToString(map)) }
     }
 
     fun loadLastScannedHostUrl(): String? = prefs.getString(KEY_LAST_SCANNED_HOST, null)?.takeIf { it.isNotBlank() }
 
     fun saveLastScannedHostUrl(url: String?) {
-        if (url.isNullOrBlank()) prefs.edit().remove(KEY_LAST_SCANNED_HOST).apply()
-        else prefs.edit().putString(KEY_LAST_SCANNED_HOST, url.trim()).apply()
+        prefs.edit {
+            if (url.isNullOrBlank()) remove(KEY_LAST_SCANNED_HOST)
+            else putString(KEY_LAST_SCANNED_HOST, url.trim())
+        }
     }
 
     fun getDownloadFolderLabel(): String = prefs.getString(KEY_DOWNLOAD_LABEL, "Downloads/Letter") ?: "Downloads/Letter"
@@ -286,9 +289,9 @@ class PreferencesStore(context: Context) {
     fun getDownloadTreeUri(): String? = prefs.getString(KEY_DOWNLOAD_TREE_URI, null)
 
     fun setDownloadFolder(uriString: String?, label: String) {
-        prefs.edit()
-            .putString(KEY_DOWNLOAD_TREE_URI, uriString)
-            .putString(KEY_DOWNLOAD_LABEL, label)
-            .apply()
+        prefs.edit {
+            putString(KEY_DOWNLOAD_TREE_URI, uriString)
+            putString(KEY_DOWNLOAD_LABEL, label)
+        }
     }
 }

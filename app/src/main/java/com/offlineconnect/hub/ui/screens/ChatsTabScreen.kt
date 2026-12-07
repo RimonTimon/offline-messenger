@@ -37,7 +37,6 @@ fun ChatsTabScreen(
     onSearchChanged: (String) -> Unit,
     onOpenGroup: (String) -> Unit,
     onOpenPeer: (String) -> Unit,
-    onOpenClipboard: () -> Unit,
     onOpenQuickQr: () -> Unit,
     onOpenScanner: () -> Unit,
     onOpenCreateGroup: () -> Unit,
@@ -80,12 +79,6 @@ fun ChatsTabScreen(
                 LiveSignalIndicator(rttMs = ui.rttMs, connected = ui.wsConnected)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onOpenClipboard,
-                    modifier = Modifier.testTag("header_clipboard_button")
-                ) {
-                    Icon(Icons.Default.ContentPaste, contentDescription = "Shared Clipboard", tint = colors.textPrimary)
-                }
                 if (ui.role == DeviceRole.HOST) {
                     IconButton(
                         onClick = onOpenQuickQr,

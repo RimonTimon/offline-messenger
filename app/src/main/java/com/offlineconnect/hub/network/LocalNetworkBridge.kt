@@ -186,6 +186,14 @@ class LocalNetworkBridge(private val context: Context) {
         StaticAssetHttpServer.clearWatchPartyVideo()
     }
 
+    fun setVideoWallVideo(videoId: String, uri: Uri, mimeType: String, sizeBytes: Long) {
+        StaticAssetHttpServer.setVideoWallVideo(videoId, uri, mimeType, sizeBytes)
+    }
+
+    fun clearVideoWallVideo() {
+        StaticAssetHttpServer.clearVideoWallVideo()
+    }
+
     fun registerHostedFile(transferId: String, uri: Uri, name: String, mimeType: String, sizeBytes: Long) {
         StaticAssetHttpServer.registerHostedFile(transferId, uri, null, name, mimeType, sizeBytes)
     }

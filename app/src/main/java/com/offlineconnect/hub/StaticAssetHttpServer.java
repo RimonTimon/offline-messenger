@@ -35,6 +35,7 @@ public class StaticAssetHttpServer extends NanoHTTPD {
     private static final String TAG = "StaticAssetHttp";
     private static final String ASSETS_ROOT = "public/";
     private static final String WATCH_PARTY_STREAM_PREFIX = "/api/watch-party/stream/";
+    private static final String VIDEO_WALL_STREAM_PREFIX = "/api/videowall/stream/";
     private final Context appContext;
     private final AssetManager assetManager;
     private final boolean tlsUpstreamMode;
@@ -56,6 +57,7 @@ public class StaticAssetHttpServer extends NanoHTTPD {
     }
 
     private static volatile WatchPartyVideoEntry activeWatchPartyVideo = null;
+    private static volatile WatchPartyVideoEntry activeVideoWallVideo = null;
 
     public static class HostedFileEntry {
         public final String transferId;
@@ -102,6 +104,21 @@ public class StaticAssetHttpServer extends NanoHTTPD {
 
     public static void clearWatchPartyVideo() {
         activeWatchPartyVideo = null;
+    }
+
+    public static void setVideoWallVideo(String videoId, Uri uri, String mimeType, long sizeBytes) {
+        if (videoId == null || videoId.isEmpty() || uri == null) {
+            activeVideoWallVideo = null;
+            return;
+        }
+        String safeMime = (mimeType != null && mimeType.toLowerCase(Locale.US).startsWith("video/"))
+            ? mimeType
+            : "video/mp4";
+        activeVideoWallVideo = new WatchPartyVideoEntry(videoId, uri, safeMime, Math.max(0L, sizeBytes));
+    }
+
+    public static void clearVideoWallVideo() {
+        activeVideoWallVideo = null;
     }
 
     static {
@@ -157,7 +174,11 @@ public class StaticAssetHttpServer extends NanoHTTPD {
         }
 
         if (uri.startsWith(WATCH_PARTY_STREAM_PREFIX)) {
-            return serveWatchPartyVideoStream(session, uri.substring(WATCH_PARTY_STREAM_PREFIX.length()));
+            return serveVideoEntryStream(session, activeWatchPartyVideo, uri.substring(WATCH_PARTY_STREAM_PREFIX.length()));
+        }
+
+        if (uri.startsWith(VIDEO_WALL_STREAM_PREFIX)) {
+            return serveVideoEntryStream(session, activeVideoWallVideo, uri.substring(VIDEO_WALL_STREAM_PREFIX.length()));
         }
 
         if ("/api/watch-party/upload".equals(uri) && Method.POST.equals(session.getMethod())) {
@@ -337,12 +358,11 @@ public class StaticAssetHttpServer extends NanoHTTPD {
         return "application/octet-stream";
     }
 
-    private Response serveWatchPartyVideoStream(IHTTPSession session, String rawVideoId) {
+    private Response serveVideoEntryStream(IHTTPSession session, WatchPartyVideoEntry entry, String rawVideoId) {
         String requestedId = rawVideoId != null ? rawVideoId.trim() : "";
         int qIdx = requestedId.indexOf('?');
         if (qIdx >= 0) requestedId = requestedId.substring(0, qIdx);
 
-        WatchPartyVideoEntry entry = activeWatchPartyVideo;
         if (entry == null || !entry.videoId.equals(requestedId)) {
             Response notFound = newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json", "{\"error\":\"Video stream not found\"}");
             addSecurityAndCorsHeaders(notFound);

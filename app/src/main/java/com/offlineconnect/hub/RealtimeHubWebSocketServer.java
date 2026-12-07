@@ -68,17 +68,16 @@ public class RealtimeHubWebSocketServer extends WebSocketServer {
     private static final Map<WebSocket, String> proxiedClientIpByConn = new ConcurrentHashMap<>();
     private static final Set<String> cctvActiveTargets = ConcurrentHashMap.newKeySet();
 
-    // Shared Feature State (Universal Clipboard, Multi-Cam, Light Show, Sync Music)
-    private static final int MAX_CLIPBOARD_ITEMS = 50;
+    // Shared Feature State (Multi-Cam, Light Show, Sync Music, Watch Party, Video Wall)
     private static final int MAX_MULTICAM_CAPTURES = 24;
     private static final int MAX_MUSIC_CHUNKS = 1024;
-    private static final List<JSONObject> clipboardItems = Collections.synchronizedList(new ArrayList<>());
     private static final Map<String, JSONObject> multiCamParticipants = new ConcurrentHashMap<>();
     private static final List<JSONObject> multiCamCaptures = Collections.synchronizedList(new ArrayList<>());
     private static volatile JSONObject lightShowConfig = createDefaultLightShowConfig();
     private static volatile JSONObject syncMusicState = createDefaultSyncMusicState();
     private static final Map<Integer, String> syncMusicChunks = new ConcurrentHashMap<>();
     private static volatile JSONObject watchPartyState = createDefaultWatchPartyState();
+    private static volatile JSONObject videoWallState = createDefaultVideoWallState();
     private static final int MAX_GROUP_CALL_PARTICIPANTS = 12;
     private static final Map<String, JSONObject> groupCallRooms = new ConcurrentHashMap<>();
     private static final Map<String, Map<String, JSONObject>> groupCallParticipantsByGroup = new ConcurrentHashMap<>();
@@ -134,6 +133,33 @@ public class RealtimeHubWebSocketServer extends WebSocketServer {
         return obj;
     }
 
+    private static JSONObject createDefaultVideoWallState() {
+        JSONObject obj = new JSONObject();
+        try {
+            JSONObject cfg = new JSONObject();
+            cfg.put("cols", 2);
+            cfg.put("rows", 1);
+            cfg.put("orientation", "landscape");
+            cfg.put("bezelPercent", 2.0);
+            cfg.put("deliveryMode", "auto");
+            cfg.put("includeHostAsTile", false);
+            cfg.put("audioMode", "host");
+            cfg.put("audioTileIndex", 0);
+            cfg.put("assignments", new JSONObject());
+            obj.put("video", JSONObject.NULL);
+            obj.put("config", cfg);
+            obj.put("playing", false);
+            obj.put("startAtServerMs", 0L);
+            obj.put("offsetSec", 0.0);
+            obj.put("playbackRate", 1.0);
+            obj.put("updatedAtServerMs", 0L);
+            obj.put("hostDeviceId", JSONObject.NULL);
+            obj.put("joinedPeerIds", new JSONArray());
+            obj.put("readyPeerIds", new JSONArray());
+        } catch (Exception ignored) {}
+        return obj;
+    }
+
     public static void resetHostLockOnShutdown() {
         lockedHostDeviceId = null;
         hostDeviceId = null;
@@ -148,6 +174,8 @@ public class RealtimeHubWebSocketServer extends WebSocketServer {
         syncMusicState = createDefaultSyncMusicState();
         watchPartyState = createDefaultWatchPartyState();
         StaticAssetHttpServer.clearWatchPartyVideo();
+        videoWallState = createDefaultVideoWallState();
+        StaticAssetHttpServer.clearVideoWallVideo();
         groupCallRooms.clear();
         groupCallParticipantsByGroup.clear();
         activeCallPeerByDeviceId.clear();
@@ -323,6 +351,7 @@ public class RealtimeHubWebSocketServer extends WebSocketServer {
             }
             removeReadyPeerFromSyncMusic(deviceId);
             removeReadyPeerFromWatchParty(deviceId);
+            removePeerFromVideoWall(deviceId);
             if (current == conn || current == null) {
                 removePeerFromAllGroupCalls(deviceId);
                 String activeCallPartner = activeCallPeerByDeviceId.remove(deviceId);
@@ -555,20 +584,6 @@ public class RealtimeHubWebSocketServer extends WebSocketServer {
                     handleCctvMediaRelay(conn, event, data);
                     break;
 
-                // Universal Clipboard
-                case "clipboard:sync_request":
-                    handleClipboardSyncRequest(conn);
-                    break;
-                case "clipboard:add":
-                    handleClipboardAdd(conn, data);
-                    break;
-                case "clipboard:delete":
-                    handleClipboardDelete(conn, data);
-                    break;
-                case "clipboard:clear":
-                    handleClipboardClear(conn);
-                    break;
-
                 // Multi-Cam Capture
                 case "multicam:sync_request":
                     handleMultiCamSyncRequest(conn);
@@ -683,6 +698,47 @@ public class RealtimeHubWebSocketServer extends WebSocketServer {
                     break;
                 case "watch:clear":
                     handleWatchClear(conn);
+                    break;
+
+                // Multi-Device Combined Screen (Video Wall)
+                case "videowall:sync_request":
+                    handleVideoWallSyncRequest(conn);
+                    break;
+                case "videowall:join":
+                    handleVideoWallJoin(conn);
+                    break;
+                case "videowall:leave":
+                    handleVideoWallLeave(conn);
+                    break;
+                case "videowall:config_update":
+                    handleVideoWallConfigUpdate(conn, data);
+                    break;
+                case "videowall:video_set":
+                    handleVideoWallVideoSet(conn, data, ackId);
+                    break;
+                case "videowall:play":
+                    handleVideoWallPlay(conn, data);
+                    break;
+                case "videowall:pause":
+                    handleVideoWallPause(conn, data);
+                    break;
+                case "videowall:seek":
+                    handleVideoWallSeek(conn, data);
+                    break;
+                case "videowall:rate":
+                    handleVideoWallRate(conn, data);
+                    break;
+                case "videowall:peer_ready":
+                    handleVideoWallPeerReady(conn, data);
+                    break;
+                case "videowall:flash_tile":
+                    handleVideoWallFlashTile(conn, data);
+                    break;
+                case "videowall:invite":
+                    handleVideoWallInvite(conn, data);
+                    break;
+                case "videowall:clear":
+                    handleVideoWallClear(conn);
                     break;
 
                 // Multi-User Group Video Call (Google Meet / Zoom style)
@@ -2781,7 +2837,7 @@ public class RealtimeHubWebSocketServer extends WebSocketServer {
     }
 
     // =========================================================================
-    // Clock Sync, Universal Clipboard, Multi-Cam, Light Show, Sync Music
+    // Clock Sync, Multi-Cam, Light Show, Sync Music
     // =========================================================================
 
     private void handleSyncTimePing(WebSocket conn, JSONObject data) throws Exception {
@@ -2789,83 +2845,6 @@ public class RealtimeHubWebSocketServer extends WebSocketServer {
         pong.put("clientSentAt", data.optLong("clientSentAt", System.currentTimeMillis()));
         pong.put("serverNow", System.currentTimeMillis());
         sendEvent(conn, "sync:time_pong", pong);
-    }
-
-    private void handleClipboardSyncRequest(WebSocket conn) throws Exception {
-        long cutoff = System.currentTimeMillis() - MESSAGE_TTL_MS;
-        synchronized (clipboardItems) {
-            Iterator<JSONObject> it = clipboardItems.iterator();
-            while (it.hasNext()) {
-                if (it.next().optLong("createdAt", System.currentTimeMillis()) <= cutoff) {
-                    it.remove();
-                }
-            }
-        }
-        JSONObject payload = new JSONObject();
-        payload.put("items", listToJsonArray(clipboardItems));
-        sendEvent(conn, "clipboard:state", payload);
-    }
-
-    private void handleClipboardAdd(WebSocket conn, JSONObject data) throws Exception {
-        String text = cleanStr(data.optString("text", ""), 10000);
-        if (text.isEmpty()) return;
-        String senderId = deviceIdByConn.getOrDefault(conn, "unknown");
-        JSONObject peer = peersByDeviceId.get(senderId);
-        String senderName = peer != null ? peer.optString("name", "Peer") : "Peer";
-        String id = nonEmptyOrUuid(data.optString("id", ""), "clip");
-
-        synchronized (clipboardItems) {
-            for (JSONObject existing : clipboardItems) {
-                if (id.equals(existing.optString("id", ""))) return;
-            }
-            JSONObject item = new JSONObject();
-            item.put("id", id);
-            item.put("text", text);
-            item.put("senderId", senderId);
-            item.put("senderName", senderName);
-            item.put("timestamp", formatClockNow());
-            item.put("createdAt", System.currentTimeMillis());
-            clipboardItems.add(0, item);
-            while (clipboardItems.size() > MAX_CLIPBOARD_ITEMS) {
-                clipboardItems.remove(clipboardItems.size() - 1);
-            }
-            JSONObject payload = new JSONObject();
-            payload.put("item", item);
-            broadcastEvent("clipboard:added", payload);
-        }
-    }
-
-    private void handleClipboardDelete(WebSocket conn, JSONObject data) throws Exception {
-        String id = cleanStr(data.optString("id", ""), 80);
-        if (id.isEmpty()) return;
-        String actorId = deviceIdByConn.get(conn);
-        boolean hostActor = isVerifiedHost(conn);
-        boolean removed = false;
-        synchronized (clipboardItems) {
-            Iterator<JSONObject> it = clipboardItems.iterator();
-            while (it.hasNext()) {
-                JSONObject candidate = it.next();
-                if (id.equals(candidate.optString("id", ""))) {
-                    String ownerId = candidate.optString("senderId", "");
-                    if (!hostActor && (actorId == null || !actorId.equals(ownerId))) {
-                        continue;
-                    }
-                    it.remove();
-                    removed = true;
-                }
-            }
-        }
-        if (removed) {
-            JSONObject payload = new JSONObject();
-            payload.put("id", id);
-            broadcastEvent("clipboard:deleted", payload);
-        }
-    }
-
-    private void handleClipboardClear(WebSocket conn) {
-        if (!isVerifiedHost(conn)) return;
-        clipboardItems.clear();
-        broadcastEvent("clipboard:cleared", new JSONObject());
     }
 
     private void broadcastMultiCamParticipants() {
@@ -3589,6 +3568,343 @@ public class RealtimeHubWebSocketServer extends WebSocketServer {
             watchPartyState.put("updatedAtServerMs", System.currentTimeMillis());
         } catch (Exception ignored) {}
         broadcastWatchState();
+    }
+
+    // -------------------------------------------------------------------------
+    // Multi-Device Video Wall (videowall:*) handlers
+    // -------------------------------------------------------------------------
+    private synchronized void broadcastVideoWallState() {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("state", videoWallState);
+            broadcastEvent("videowall:state", payload);
+        } catch (Exception ignored) {}
+    }
+
+    private synchronized void handleVideoWallSyncRequest(WebSocket conn) throws Exception {
+        JSONObject payload = new JSONObject();
+        payload.put("state", videoWallState);
+        sendEvent(conn, "videowall:state", payload);
+    }
+
+    private synchronized void handleVideoWallJoin(WebSocket conn) throws Exception {
+        String peerId = deviceIdByConn.get(conn);
+        if (peerId == null || peerId.isEmpty()) return;
+        JSONArray joined = videoWallState.optJSONArray("joinedPeerIds");
+        if (joined == null) joined = new JSONArray();
+        boolean exists = false;
+        for (int i = 0; i < joined.length(); i++) {
+            if (peerId.equals(joined.optString(i))) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            joined.put(peerId);
+            videoWallState.put("joinedPeerIds", joined);
+        }
+
+        // Auto-assign newly joined non-host screen peers to first free slot if not yet assigned
+        JSONObject cfg = videoWallState.optJSONObject("config");
+        if (cfg != null) {
+            boolean includeHost = cfg.optBoolean("includeHostAsTile", false);
+            boolean isHostPeer = peerId.equals(hostDeviceId);
+            if (!isHostPeer || includeHost) {
+                int cols = Math.max(1, Math.min(4, cfg.optInt("cols", 2)));
+                int rows = Math.max(1, Math.min(4, cfg.optInt("rows", 1)));
+                int totalSlots = cols * rows;
+                JSONObject assigns = cfg.optJSONObject("assignments");
+                if (assigns == null) assigns = new JSONObject();
+                boolean alreadyAssigned = false;
+                for (int i = 0; i < totalSlots; i++) {
+                    if (peerId.equals(assigns.optString(String.valueOf(i), ""))) {
+                        alreadyAssigned = true;
+                        break;
+                    }
+                }
+                if (!alreadyAssigned) {
+                    for (int i = 0; i < totalSlots; i++) {
+                        String existing = assigns.optString(String.valueOf(i), "");
+                        if (existing.isEmpty() || "null".equals(existing)) {
+                            assigns.put(String.valueOf(i), peerId);
+                            cfg.put("assignments", assigns);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        videoWallState.put("updatedAtServerMs", System.currentTimeMillis());
+        broadcastVideoWallState();
+    }
+
+    private synchronized void handleVideoWallLeave(WebSocket conn) {
+        String peerId = deviceIdByConn.get(conn);
+        if (peerId != null) {
+            removePeerFromVideoWall(peerId);
+        }
+    }
+
+    private synchronized void removePeerFromVideoWall(String peerId) {
+        if (peerId == null || peerId.isEmpty()) return;
+        boolean changed = false;
+        try {
+            JSONArray joined = videoWallState.optJSONArray("joinedPeerIds");
+            if (joined != null) {
+                JSONArray nextJoined = new JSONArray();
+                for (int i = 0; i < joined.length(); i++) {
+                    String id = joined.optString(i, "");
+                    if (peerId.equals(id)) changed = true;
+                    else if (!id.isEmpty()) nextJoined.put(id);
+                }
+                if (changed) videoWallState.put("joinedPeerIds", nextJoined);
+            }
+            JSONArray ready = videoWallState.optJSONArray("readyPeerIds");
+            if (ready != null) {
+                JSONArray nextReady = new JSONArray();
+                boolean readyRemoved = false;
+                for (int i = 0; i < ready.length(); i++) {
+                    String id = ready.optString(i, "");
+                    if (peerId.equals(id)) readyRemoved = true;
+                    else if (!id.isEmpty()) nextReady.put(id);
+                }
+                if (readyRemoved) {
+                    videoWallState.put("readyPeerIds", nextReady);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                videoWallState.put("updatedAtServerMs", System.currentTimeMillis());
+                broadcastVideoWallState();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private synchronized void handleVideoWallConfigUpdate(WebSocket conn, JSONObject data) throws Exception {
+        if (!isVerifiedHost(conn)) return;
+        JSONObject incoming = data.has("config") ? data.optJSONObject("config") : data;
+        if (incoming == null) return;
+
+        int cols = Math.max(1, Math.min(4, incoming.optInt("cols", 2)));
+        int rows = Math.max(1, Math.min(4, incoming.optInt("rows", 1)));
+        String orientation = "portrait".equals(incoming.optString("orientation", "landscape")) ? "portrait" : "landscape";
+        double bezel = Math.max(0.0, Math.min(8.0, incoming.optDouble("bezelPercent", 2.0)));
+        String delivery = incoming.optString("deliveryMode", "auto");
+        if (!"precache".equals(delivery) && !"live".equals(delivery)) delivery = "auto";
+        boolean includeHost = incoming.optBoolean("includeHostAsTile", false);
+        String audioMode = incoming.optString("audioMode", "host");
+        if (!"tile".equals(audioMode) && !"all".equals(audioMode) && !"muted".equals(audioMode)) audioMode = "host";
+        int audioTile = Math.max(0, Math.min((cols * rows) - 1, incoming.optInt("audioTileIndex", 0)));
+
+        JSONObject cleanAssigns = new JSONObject();
+        JSONObject rawAssigns = incoming.optJSONObject("assignments");
+        if (rawAssigns != null) {
+            int maxSlots = cols * rows;
+            for (int i = 0; i < maxSlots; i++) {
+                String k = String.valueOf(i);
+                String devId = cleanStr(rawAssigns.optString(k, ""), 64);
+                if (!devId.isEmpty() && !"null".equals(devId)) {
+                    cleanAssigns.put(k, devId);
+                }
+            }
+        }
+
+        JSONObject cfg = new JSONObject();
+        cfg.put("cols", cols);
+        cfg.put("rows", rows);
+        cfg.put("orientation", orientation);
+        cfg.put("bezelPercent", bezel);
+        cfg.put("deliveryMode", delivery);
+        cfg.put("includeHostAsTile", includeHost);
+        cfg.put("audioMode", audioMode);
+        cfg.put("audioTileIndex", audioTile);
+        cfg.put("assignments", cleanAssigns);
+
+        videoWallState.put("config", cfg);
+        videoWallState.put("updatedAtServerMs", System.currentTimeMillis());
+        broadcastVideoWallState();
+    }
+
+    private synchronized void handleVideoWallVideoSet(WebSocket conn, JSONObject data, String ackId) throws Exception {
+        if (!isVerifiedHost(conn)) {
+            JSONObject err = new JSONObject();
+            err.put("ok", false);
+            err.put("error", "Only the active Host can set a Video Wall movie.");
+            sendAck(conn, ackId, err);
+            return;
+        }
+        String rawVideoId = cleanStr(data.optString("videoId", ""), 64).replaceAll("[^a-zA-Z0-9_-]", "");
+        String videoId = rawVideoId.isEmpty() ? ("vw-" + Long.toHexString(System.currentTimeMillis())) : rawVideoId;
+        String title = cleanStr(data.optString("title", "Video Wall"), 160);
+        if (title.isEmpty()) title = "Video Wall";
+        String mimeType = cleanStr(data.optString("mimeType", "video/mp4"), 80);
+        if (mimeType.isEmpty()) mimeType = "video/mp4";
+        long sizeBytes = Math.max(0L, data.optLong("sizeBytes", 0L));
+        double durationSec = Math.max(0.0, data.optDouble("durationSec", 0.0));
+        String streamPath = "/api/videowall/stream/" + videoId;
+
+        JSONObject video = new JSONObject();
+        video.put("videoId", videoId);
+        video.put("title", title);
+        video.put("mimeType", mimeType);
+        video.put("sizeBytes", sizeBytes);
+        video.put("durationSec", durationSec);
+        video.put("streamPath", streamPath);
+
+        String hostId = deviceIdByConn.get(conn);
+        videoWallState.put("video", video);
+        videoWallState.put("playing", false);
+        videoWallState.put("startAtServerMs", 0L);
+        videoWallState.put("offsetSec", 0.0);
+        videoWallState.put("playbackRate", 1.0);
+        videoWallState.put("updatedAtServerMs", System.currentTimeMillis());
+        videoWallState.put("hostDeviceId", hostId != null ? hostId : JSONObject.NULL);
+        videoWallState.put("readyPeerIds", new JSONArray());
+
+        broadcastVideoWallState();
+        JSONObject ok = new JSONObject();
+        ok.put("ok", true);
+        sendAck(conn, ackId, ok);
+    }
+
+    private synchronized void handleVideoWallPlay(WebSocket conn, JSONObject data) throws Exception {
+        if (!isVerifiedHost(conn) || videoWallState.isNull("video")) return;
+        long now = System.currentTimeMillis();
+        double offsetSec = Math.max(0.0, data.optDouble("offsetSec", 0.0));
+        double rate = data.has("playbackRate")
+            ? normalizeWatchRate(data.optDouble("playbackRate", 1.0))
+            : videoWallState.optDouble("playbackRate", 1.0);
+        long leadMs = Math.max(150L, Math.min(2000L, data.optLong("leadMs", 500L)));
+
+        videoWallState.put("playing", true);
+        videoWallState.put("offsetSec", offsetSec);
+        videoWallState.put("playbackRate", rate);
+        videoWallState.put("startAtServerMs", now + leadMs);
+        videoWallState.put("updatedAtServerMs", now);
+        broadcastVideoWallState();
+    }
+
+    private synchronized void handleVideoWallPause(WebSocket conn, JSONObject data) throws Exception {
+        if (!isVerifiedHost(conn) || videoWallState.isNull("video")) return;
+        long now = System.currentTimeMillis();
+        double offsetSec = Math.max(0.0, data.optDouble("offsetSec", 0.0));
+        videoWallState.put("playing", false);
+        videoWallState.put("offsetSec", offsetSec);
+        videoWallState.put("startAtServerMs", 0L);
+        videoWallState.put("updatedAtServerMs", now);
+        broadcastVideoWallState();
+    }
+
+    private synchronized void handleVideoWallSeek(WebSocket conn, JSONObject data) throws Exception {
+        if (!isVerifiedHost(conn) || videoWallState.isNull("video")) return;
+        long now = System.currentTimeMillis();
+        double offsetSec = Math.max(0.0, data.optDouble("offsetSec", 0.0));
+        boolean isPlaying = videoWallState.optBoolean("playing", false);
+        videoWallState.put("offsetSec", offsetSec);
+        videoWallState.put("startAtServerMs", isPlaying ? (now + 350L) : 0L);
+        videoWallState.put("updatedAtServerMs", now);
+        broadcastVideoWallState();
+    }
+
+    private synchronized void handleVideoWallRate(WebSocket conn, JSONObject data) throws Exception {
+        if (!isVerifiedHost(conn) || videoWallState.isNull("video")) return;
+        long now = System.currentTimeMillis();
+        double rate = normalizeWatchRate(data.optDouble("playbackRate", 1.0));
+        double offsetSec = data.has("offsetSec")
+            ? Math.max(0.0, data.optDouble("offsetSec", 0.0))
+            : videoWallState.optDouble("offsetSec", 0.0);
+        boolean isPlaying = videoWallState.optBoolean("playing", false);
+        videoWallState.put("playbackRate", rate);
+        videoWallState.put("offsetSec", offsetSec);
+        videoWallState.put("startAtServerMs", isPlaying ? (now + 300L) : 0L);
+        videoWallState.put("updatedAtServerMs", now);
+        broadcastVideoWallState();
+    }
+
+    private synchronized void handleVideoWallPeerReady(WebSocket conn, JSONObject data) throws Exception {
+        String peerId = deviceIdByConn.get(conn);
+        if (peerId == null || videoWallState.isNull("video")) return;
+        JSONObject video = videoWallState.optJSONObject("video");
+        String activeId = video != null ? video.optString("videoId", "") : "";
+        String reqId = data.optString("videoId", "");
+        if (!reqId.isEmpty() && !reqId.equals(activeId)) return;
+
+        JSONArray arr = videoWallState.optJSONArray("readyPeerIds");
+        if (arr == null) arr = new JSONArray();
+        boolean exists = false;
+        for (int i = 0; i < arr.length(); i++) {
+            if (peerId.equals(arr.optString(i))) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            arr.put(peerId);
+            videoWallState.put("readyPeerIds", arr);
+            broadcastVideoWallState();
+        }
+    }
+
+    private void handleVideoWallFlashTile(WebSocket conn, JSONObject data) throws Exception {
+        if (!isVerifiedHost(conn)) return;
+        String targetPeerId = cleanStr(data.optString("targetPeerId", ""), 64);
+        int tileIndex = data.optInt("tileIndex", -1);
+        if (targetPeerId.isEmpty()) return;
+        WebSocket targetConn = connByDeviceId.get(targetPeerId);
+        if (targetConn != null && targetConn.isOpen()) {
+            JSONObject payload = new JSONObject();
+            payload.put("tileIndex", tileIndex);
+            payload.put("targetPeerId", targetPeerId);
+            payload.put("flashAtMs", System.currentTimeMillis());
+            sendEvent(targetConn, "videowall:flash", payload);
+        }
+    }
+
+    private void handleVideoWallInvite(WebSocket conn, JSONObject data) throws Exception {
+        if (!isVerifiedHost(conn)) return;
+        String hostId = deviceIdByConn.get(conn);
+        JSONObject hostPeer = hostId != null ? peersByDeviceId.get(hostId) : null;
+        String hostName = hostPeer != null
+            ? hostPeer.optString("shortName", hostPeer.optString("name", "Host"))
+            : "Host";
+        JSONObject videoObj = videoWallState.optJSONObject("video");
+        String videoTitle = videoObj != null ? videoObj.optString("title", "Video Wall") : "Video Wall";
+
+        Set<String> targetSet = new HashSet<>();
+        JSONArray targets = data.optJSONArray("targetPeerIds");
+        if (targets != null) {
+            for (int i = 0; i < targets.length(); i++) {
+                String tid = cleanStr(targets.optString(i, ""), 64);
+                if (!tid.isEmpty() && !tid.equals(hostId)) targetSet.add(tid);
+            }
+        }
+
+        JSONObject invitePayload = new JSONObject();
+        invitePayload.put("hostDeviceId", hostId != null ? hostId : JSONObject.NULL);
+        invitePayload.put("hostName", hostName);
+        invitePayload.put("videoTitle", videoTitle);
+        invitePayload.put("invitedAt", System.currentTimeMillis());
+
+        for (WebSocket client : allOpenConnections) {
+            if (client == null || !client.isOpen() || client == conn || !isConnAuthorized(client)) continue;
+            String peerId = deviceIdByConn.get(client);
+            if (peerId == null) continue;
+            if (!targetSet.isEmpty() && !targetSet.contains(peerId)) continue;
+            sendEvent(client, "videowall:invited", invitePayload);
+        }
+    }
+
+    private synchronized void handleVideoWallClear(WebSocket conn) {
+        if (!isVerifiedHost(conn)) return;
+        StaticAssetHttpServer.clearVideoWallVideo();
+        JSONObject prevConfig = videoWallState.optJSONObject("config");
+        videoWallState = createDefaultVideoWallState();
+        try {
+            if (prevConfig != null) videoWallState.put("config", prevConfig);
+            videoWallState.put("hostDeviceId", hostDeviceId != null ? hostDeviceId : JSONObject.NULL);
+            videoWallState.put("updatedAtServerMs", System.currentTimeMillis());
+        } catch (Exception ignored) {}
+        broadcastVideoWallState();
     }
 
     // -------------------------------------------------------------------------
