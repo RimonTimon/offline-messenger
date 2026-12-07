@@ -583,7 +583,7 @@ public class StaticAssetHttpServer extends NanoHTTPD {
             long written = 0L;
             try (RandomAccessFile raf = new RandomAccessFile(dest, "rw")) {
                 raf.seek(offset);
-                byte[] buf = new byte[65536];
+                byte[] buf = new byte[262144];
                 long remaining = contentLength;
                 while (remaining != 0L) {
                     int toRead = remaining > 0L ? (int) Math.min(buf.length, remaining) : buf.length;
@@ -683,32 +683,172 @@ public class StaticAssetHttpServer extends NanoHTTPD {
         }
 
         try {
-            InputStream stream = null;
-            long length = entry.sizeBytes;
+            long totalSize = entry.sizeBytes;
+            AssetFileDescriptor afd = null;
+            ParcelFileDescriptor pfd = null;
+            FileInputStream fis = null;
+
             if (entry.file != null && entry.file.exists()) {
-                length = entry.file.length();
-                stream = new FileInputStream(entry.file);
+                totalSize = entry.file.length();
             } else if (entry.uri != null) {
-                AssetFileDescriptor afd = null;
                 try {
                     afd = appContext.getContentResolver().openAssetFileDescriptor(entry.uri, "r");
-                    if (afd != null && afd.getLength() > 0) length = afd.getLength();
-                    if (afd != null) stream = afd.createInputStream();
+                    if (afd != null && afd.getLength() > 0) totalSize = afd.getLength();
                 } catch (Exception ignored) {
-                    if (afd != null) try { afd.close(); } catch (Exception ignored2) {}
+                    afd = null;
                 }
-                if (stream == null) {
-                    stream = appContext.getContentResolver().openInputStream(entry.uri);
+                if (afd == null) {
+                    try {
+                        pfd = appContext.getContentResolver().openFileDescriptor(entry.uri, "r");
+                        if (pfd != null && pfd.getStatSize() > 0) totalSize = pfd.getStatSize();
+                    } catch (Exception ignored) {
+                        pfd = null;
+                    }
                 }
             }
-            if (stream == null) {
+
+            if (totalSize <= 0L) {
+                InputStream stream = null;
+                if (entry.file != null && entry.file.exists()) {
+                    stream = new FileInputStream(entry.file);
+                } else if (afd != null) {
+                    stream = afd.createInputStream();
+                } else if (pfd != null) {
+                    stream = new ParcelFileDescriptor.AutoCloseInputStream(pfd);
+                } else if (entry.uri != null) {
+                    stream = appContext.getContentResolver().openInputStream(entry.uri);
+                }
+                if (stream == null) {
+                    Response notFound = newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json", "{\"error\":\"Cannot read file\"}");
+                    addSecurityAndCorsHeaders(notFound);
+                    return notFound;
+                }
+                Response res = newChunkedResponse(Response.Status.OK, entry.mimeType, stream);
+                res.addHeader("Content-Disposition", "attachment; filename=\"" + entry.name.replace("\"", "") + "\"");
+                addSecurityAndCorsHeaders(res);
+                return res;
+            }
+
+            String rangeHeader = session.getHeaders().get("range");
+            long start = 0L;
+            long end = totalSize - 1L;
+            boolean isPartial = false;
+            boolean invalidRange = false;
+
+            if (rangeHeader != null && !rangeHeader.trim().isEmpty()) {
+                String trimmed = rangeHeader.trim().toLowerCase(Locale.US);
+                if (!trimmed.startsWith("bytes=")) {
+                    invalidRange = true;
+                } else {
+                    String spec = trimmed.substring(6).trim();
+                    int comma = spec.indexOf(',');
+                    if (comma >= 0) spec = spec.substring(0, comma).trim();
+                    int dash = spec.indexOf('-');
+                    if (dash < 0) {
+                        invalidRange = true;
+                    } else {
+                        String sPart = spec.substring(0, dash).trim();
+                        String ePart = spec.substring(dash + 1).trim();
+                        try {
+                            if (sPart.isEmpty() && ePart.isEmpty()) {
+                                invalidRange = true;
+                            } else if (sPart.isEmpty()) {
+                                long suffix = Long.parseLong(ePart);
+                                if (suffix <= 0L) invalidRange = true;
+                                else {
+                                    start = Math.max(0L, totalSize - suffix);
+                                    end = totalSize - 1L;
+                                    isPartial = true;
+                                }
+                            } else {
+                                start = Long.parseLong(sPart);
+                                if (start < 0L) invalidRange = true;
+                                else {
+                                    end = ePart.isEmpty() ? totalSize - 1L : Math.min(totalSize - 1L, Long.parseLong(ePart));
+                                    isPartial = true;
+                                }
+                            }
+                        } catch (NumberFormatException nfe) {
+                            invalidRange = true;
+                        }
+                    }
+                }
+            }
+
+            if (invalidRange || start >= totalSize || start > end) {
+                if (afd != null) try { afd.close(); } catch (Exception ignored) {}
+                if (pfd != null) try { pfd.close(); } catch (Exception ignored) {}
+                Response invalid = newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE, MIME_PLAINTEXT, "");
+                invalid.addHeader("Content-Range", "bytes */" + totalSize);
+                addSecurityAndCorsHeaders(invalid);
+                return invalid;
+            }
+
+            long contentLength = end - start + 1L;
+
+            if (Method.HEAD.equals(session.getMethod())) {
+                if (afd != null) try { afd.close(); } catch (Exception ignored) {}
+                if (pfd != null) try { pfd.close(); } catch (Exception ignored) {}
+                Response headRes = newFixedLengthResponse(
+                    isPartial ? Response.Status.PARTIAL_CONTENT : Response.Status.OK,
+                    entry.mimeType,
+                    ""
+                );
+                headRes.addHeader("Accept-Ranges", "bytes");
+                headRes.addHeader("Content-Length", String.valueOf(contentLength));
+                if (isPartial) {
+                    headRes.addHeader("Content-Range", "bytes " + start + "-" + end + "/" + totalSize);
+                }
+                headRes.addHeader("Content-Disposition", "attachment; filename=\"" + entry.name.replace("\"", "") + "\"");
+                addSecurityAndCorsHeaders(headRes);
+                return headRes;
+            }
+
+            if (entry.file != null && entry.file.exists()) {
+                fis = new FileInputStream(entry.file);
+            } else if (afd != null) {
+                fis = afd.createInputStream();
+            } else if (pfd != null) {
+                fis = new ParcelFileDescriptor.AutoCloseInputStream(pfd);
+            }
+
+            if (fis != null) {
+                if (start > 0L) {
+                    long baseOffset = afd != null ? Math.max(0L, afd.getStartOffset()) : 0L;
+                    try {
+                        fis.getChannel().position(baseOffset + start);
+                    } catch (Exception ignored) {
+                        long rem = start;
+                        while (rem > 0L) {
+                            long skipped = fis.skip(rem);
+                            if (skipped <= 0L) break;
+                            rem -= skipped;
+                        }
+                    }
+                }
+                InputStream bounded = new BoundedFileInputStream(fis, contentLength, afd, pfd);
+                Response res = newFixedLengthResponse(
+                    isPartial ? Response.Status.PARTIAL_CONTENT : Response.Status.OK,
+                    entry.mimeType,
+                    bounded,
+                    contentLength
+                );
+                res.addHeader("Accept-Ranges", "bytes");
+                if (isPartial) {
+                    res.addHeader("Content-Range", "bytes " + start + "-" + end + "/" + totalSize);
+                }
+                res.addHeader("Content-Disposition", "attachment; filename=\"" + entry.name.replace("\"", "") + "\"");
+                addSecurityAndCorsHeaders(res);
+                return res;
+            }
+
+            InputStream fallback = entry.uri != null ? appContext.getContentResolver().openInputStream(entry.uri) : null;
+            if (fallback == null) {
                 Response notFound = newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json", "{\"error\":\"Cannot read file\"}");
                 addSecurityAndCorsHeaders(notFound);
                 return notFound;
             }
-            Response res = length > 0
-                ? newFixedLengthResponse(Response.Status.OK, entry.mimeType, stream, length)
-                : newChunkedResponse(Response.Status.OK, entry.mimeType, stream);
+            Response res = newChunkedResponse(Response.Status.OK, entry.mimeType, fallback);
             res.addHeader("Content-Disposition", "attachment; filename=\"" + entry.name.replace("\"", "") + "\"");
             addSecurityAndCorsHeaders(res);
             return res;

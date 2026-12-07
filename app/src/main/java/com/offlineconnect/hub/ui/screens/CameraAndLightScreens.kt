@@ -508,6 +508,9 @@ fun CctvStealthOverlay(
         future.addListener(listener, ContextCompat.getMainExecutor(context))
         onDispose { runCatching { future.get().unbindAll() } }
     }
+    DisposableEffect(Unit) {
+        onDispose { runCatching { executor.shutdown() } }
+    }
 
     Box(
         modifier = Modifier

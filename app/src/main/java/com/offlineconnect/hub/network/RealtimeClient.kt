@@ -44,7 +44,7 @@ class RealtimeClient {
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
 
-    private val _events = MutableSharedFlow<WsEvent>(extraBufferCapacity = 256)
+    private val _events = MutableSharedFlow<WsEvent>(extraBufferCapacity = 1024)
     val events: SharedFlow<WsEvent> = _events.asSharedFlow()
 
     private val _clockOffsetMs = MutableStateFlow(0L)
@@ -235,9 +235,18 @@ class RealtimeClient {
         }
     }
 
+    internal var testOutboxListener: ((String, JSONObject) -> Unit)? = null
+
+    internal fun injectTestEvent(event: String, data: JSONObject = JSONObject()) {
+        if (event == "connect") _connected.value = true
+        else if (event == "disconnect") _connected.value = false
+        _events.tryEmit(WsEvent(event, data))
+    }
+
     fun getEstimatedServerNow(): Long = System.currentTimeMillis() + _clockOffsetMs.value
 
     fun emit(event: String, data: JSONObject = JSONObject(), ack: ((JSONObject) -> Unit)? = null) {
+        testOutboxListener?.invoke(event, data)
         val ws = client ?: return
         if (!ws.isOpen) return
         val envelope = JSONObject()

@@ -123,6 +123,9 @@ fun CallOverlayScreen(
             onDispose { runCatching { future.get().unbindAll() } }
         } else onDispose {}
     }
+    DisposableEffect(Unit) {
+        onDispose { runCatching { executor.shutdown() } }
+    }
 
     Box(
         modifier = Modifier
@@ -314,6 +317,9 @@ fun GroupCallOverlayScreen(
             future.addListener(listener, ContextCompat.getMainExecutor(context))
             onDispose { runCatching { future.get().unbindAll() } }
         } else onDispose {}
+    }
+    DisposableEffect(Unit) {
+        onDispose { runCatching { executor.shutdown() } }
     }
 
     Box(

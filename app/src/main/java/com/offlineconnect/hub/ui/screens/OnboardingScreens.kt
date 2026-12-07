@@ -367,6 +367,9 @@ fun InAppQRScannerView(
                             runCatching { future.get().unbindAll() }
                         }
                     }
+                    DisposableEffect(Unit) {
+                        onDispose { runCatching { executor.shutdown() } }
+                    }
                     AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
                     Box(
                         modifier = Modifier

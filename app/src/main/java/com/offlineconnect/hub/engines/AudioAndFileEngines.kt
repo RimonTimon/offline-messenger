@@ -31,18 +31,24 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.util.BitSet
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.ceil
 
 class VoiceNoteRecorder(private val context: Context) {
@@ -222,8 +228,10 @@ class DuplexPcmAudioEngine {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var recordJob: Job? = null
+    private var playbackJob: Job? = null
     private var audioRecord: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
+    private val playbackQueue = Channel<ByteArray>(capacity = 24, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     @Volatile
     var muted: Boolean = false
@@ -277,9 +285,7 @@ class DuplexPcmAudioEngine {
         val bytes = runCatching { Base64.decode(base64Chunk, Base64.DEFAULT) }.getOrNull() ?: return
         if (bytes.isEmpty()) return
         ensureAudioTrack(speakerOn, context)
-        runCatching {
-            audioTrack?.write(bytes, 0, bytes.size)
-        }
+        playbackQueue.trySend(bytes)
     }
 
     private fun ensureAudioTrack(speakerOn: Boolean, context: Context?) {
@@ -316,6 +322,13 @@ class DuplexPcmAudioEngine {
                 .build()
             track.play()
             audioTrack = track
+            playbackJob?.cancel()
+            playbackJob = scope.launch {
+                for (pcm in playbackQueue) {
+                    if (!isActive) break
+                    runCatching { audioTrack?.write(pcm, 0, pcm.size) }
+                }
+            }
         }
     }
 
@@ -329,6 +342,9 @@ class DuplexPcmAudioEngine {
 
     fun stopAll(context: Context? = null) {
         stopCapture()
+        playbackJob?.cancel()
+        playbackJob = null
+        while (playbackQueue.tryReceive().isSuccess) { /* drain queued frames */ }
         runCatching { audioTrack?.stop() }
         runCatching { audioTrack?.release() }
         audioTrack = null
@@ -342,6 +358,47 @@ class DuplexPcmAudioEngine {
 }
 
 object CameraFrameEncoder {
+    fun yuv420ToNv21(
+        width: Int,
+        height: Int,
+        yPlane: java.nio.ByteBuffer,
+        uPlane: java.nio.ByteBuffer,
+        vPlane: java.nio.ByteBuffer,
+        yRowStride: Int,
+        uvRowStride: Int,
+        uvPixelStride: Int
+    ): ByteArray {
+        val nv21 = ByteArray(width * height * 3 / 2)
+        val yBuf = yPlane.duplicate()
+        val uBuf = uPlane.duplicate()
+        val vBuf = vPlane.duplicate()
+
+        var pos = 0
+        if (yRowStride == width) {
+            yBuf.position(0)
+            yBuf.get(nv21, 0, width * height)
+            pos = width * height
+        } else {
+            for (row in 0 until height) {
+                yBuf.position(row * yRowStride)
+                yBuf.get(nv21, pos, width)
+                pos += width
+            }
+        }
+
+        val chromaH = height / 2
+        val chromaW = width / 2
+        for (row in 0 until chromaH) {
+            val rowOffset = row * uvRowStride
+            for (col in 0 until chromaW) {
+                val idx = rowOffset + col * uvPixelStride
+                nv21[pos++] = vBuf.get(idx)
+                nv21[pos++] = uBuf.get(idx)
+            }
+        }
+        return nv21
+    }
+
     @OptIn(ExperimentalGetImage::class)
     fun imageProxyToJpegBase64(
         image: ImageProxy,
@@ -352,22 +409,20 @@ object CameraFrameEncoder {
         return runCatching {
             val planes = image.planes
             if (planes.size < 3) return null
-            val yBuffer = planes[0].buffer
-            val uBuffer = planes[1].buffer
-            val vBuffer = planes[2].buffer
-
-            val ySize = yBuffer.remaining()
-            val uSize = uBuffer.remaining()
-            val vSize = vBuffer.remaining()
-            val nv21 = ByteArray(ySize + uSize + vSize)
-
-            yBuffer.get(nv21, 0, ySize)
-            vBuffer.get(nv21, ySize, vSize)
-            uBuffer.get(nv21, ySize + vSize, uSize)
+            val nv21 = yuv420ToNv21(
+                width = image.width,
+                height = image.height,
+                yPlane = planes[0].buffer,
+                uPlane = planes[1].buffer,
+                vPlane = planes[2].buffer,
+                yRowStride = planes[0].rowStride,
+                uvRowStride = planes[1].rowStride,
+                uvPixelStride = planes[1].pixelStride
+            )
 
             val yuvImage = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
             val yuvOut = ByteArrayOutputStream()
-            yuvImage.compressToJpeg(Rect(0, 0, image.width, image.height), 72, yuvOut)
+            yuvImage.compressToJpeg(Rect(0, 0, image.width, image.height), 74, yuvOut)
             val jpegBytes = yuvOut.toByteArray()
 
             val bmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return null
@@ -437,7 +492,10 @@ class QrBarcodeAnalyzer(
 
 class ChunkedFileTransferEngine(private val context: Context) {
     companion object {
-        const val CHUNK_SIZE = 32768 // 32 KB
+        const val CHUNK_SIZE = 262144 // 256 KB per chunk (supports 10+ GB cleanly in ~40k chunks)
+        const val HTTP_IO_BUFFER_BYTES = 524288 // 512 KB zero-copy-friendly LAN HTTP stream buffer
+        const val HTTP_FAST_THRESHOLD_BYTES = 512L * 1024L // >= 512 KB uses raw binary LAN HTTP streaming
+        private const val PROGRESS_EMIT_INTERVAL_MS = 100L
 
         fun classifyCategory(name: String, mimeType: String): String {
             val lower = name.lowercase()
@@ -450,14 +508,22 @@ class ChunkedFileTransferEngine(private val context: Context) {
                 else -> "document"
             }
         }
+
+        fun computeChunkOffsetBytes(chunkIndex: Int, chunkSize: Int = CHUNK_SIZE): Long =
+            chunkIndex.toLong() * chunkSize.toLong()
+
+        fun computeTotalChunks(sizeBytes: Long, chunkSize: Int = CHUNK_SIZE): Int =
+            ceil(sizeBytes.coerceAtLeast(1L).toDouble() / chunkSize.toDouble()).toInt().coerceAtLeast(1)
     }
 
     private data class IncomingAssembly(
         val file: File,
         val raf: RandomAccessFile,
         val totalChunks: Int,
-        val receivedSet: MutableSet<Int> = ConcurrentHashMap.newKeySet(),
-        val startedAtMs: Long = System.currentTimeMillis()
+        val receivedBits: BitSet = BitSet(totalChunks.coerceAtLeast(1)),
+        val receivedCount: AtomicInteger = AtomicInteger(0),
+        val startedAtMs: Long = System.currentTimeMillis(),
+        @Volatile var lastUiEmitMs: Long = 0L
     )
 
     private data class OutgoingControl(
@@ -485,42 +551,145 @@ class ChunkedFileTransferEngine(private val context: Context) {
         uri: Uri,
         fileName: String,
         mimeType: String,
-        transferId: String
+        transferId: String,
+        sizeBytes: Long = 0L,
+        onProgress: (suspend (bytesSent: Long, speedMBps: Double) -> Unit)? = null
     ): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val url = URL("$localHttpBaseUrl/api/files/upload")
+        val ctrl = OutgoingControl()
+        outgoingControls[transferId] = ctrl
+        try {
+            val encId = URLEncoder.encode(transferId, "UTF-8")
+            val encName = URLEncoder.encode(fileName, "UTF-8")
+            val encMime = URLEncoder.encode(mimeType, "UTF-8")
+            val url = URL("$localHttpBaseUrl/api/files/upload?transferId=$encId&name=$encName&mime=$encMime&offset=0")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
-                connectTimeout = 8000
-                readTimeout = 60000
-                setChunkedStreamingMode(65536)
+                connectTimeout = 10000
+                readTimeout = 120000
+                if (sizeBytes > 0L) {
+                    setFixedLengthStreamingMode(sizeBytes)
+                } else {
+                    setChunkedStreamingMode(HTTP_IO_BUFFER_BYTES)
+                }
                 setRequestProperty("Content-Type", mimeType)
-                setRequestProperty("X-File-Name", fileName)
-                setRequestProperty("X-File-Id", transferId)
             }
+            val startedAt = System.currentTimeMillis()
+            var lastEmit = 0L
+            var totalSent = 0L
             context.contentResolver.openInputStream(uri)?.use { inp ->
                 conn.outputStream.use { out ->
-                    inp.copyTo(out, 65536)
+                    val buf = ByteArray(HTTP_IO_BUFFER_BYTES)
+                    while (true) {
+                        if (ctrl.cancelled) return@withContext null
+                        while (ctrl.paused && !ctrl.cancelled) delay(120)
+                        if (ctrl.cancelled) return@withContext null
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        totalSent += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= PROGRESS_EMIT_INTERVAL_MS || (sizeBytes > 0L && totalSent >= sizeBytes)) {
+                            lastEmit = now
+                            val elapsedSec = ((now - startedAt) / 1000.0).coerceAtLeast(0.05)
+                            val speed = (totalSent / (1024.0 * 1024.0)) / elapsedSec
+                            onProgress?.invoke(totalSent, speed)
+                        }
+                    }
+                    out.flush()
                 }
-            }
+            } ?: return@withContext null
+
             if (conn.responseCode in 200..299) {
                 "/api/files/download/$transferId"
             } else null
-        }.getOrNull()
+        } catch (_: Exception) {
+            null
+        } finally {
+            outgoingControls.remove(transferId)
+        }
+    }
+
+    suspend fun downloadFromHostedHttp(
+        transferId: String,
+        downloadUrl: String,
+        filename: String,
+        totalSizeBytes: Long,
+        onProgress: suspend (bytesReceived: Long, speedMBps: Double) -> Unit
+    ): File? = withContext(Dispatchers.IO) {
+        val ctrl = OutgoingControl()
+        outgoingControls[transferId] = ctrl
+        val dir = File(context.cacheDir, "received_files").apply { mkdirs() }
+        val safeName = filename.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val dest = File(dir, "${transferId}_$safeName")
+        val startedAt = System.currentTimeMillis()
+        var existingBytes = if (dest.exists()) dest.length() else 0L
+        if (totalSizeBytes > 0L && existingBytes >= totalSizeBytes) {
+            onProgress(totalSizeBytes, 0.0)
+            outgoingControls.remove(transferId)
+            return@withContext dest
+        }
+        try {
+            val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 120000
+                if (existingBytes > 0L) {
+                    setRequestProperty("Range", "bytes=$existingBytes-")
+                }
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) return@withContext null
+            val append = code == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0L
+            if (!append) existingBytes = 0L
+
+            var received = existingBytes
+            var lastEmit = 0L
+            conn.inputStream.use { inp ->
+                FileOutputStream(dest, append).use { fos ->
+                    val buf = ByteArray(HTTP_IO_BUFFER_BYTES)
+                    while (true) {
+                        if (ctrl.cancelled) return@withContext null
+                        while (ctrl.paused && !ctrl.cancelled) delay(120)
+                        if (ctrl.cancelled) return@withContext null
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        fos.write(buf, 0, n)
+                        received += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= PROGRESS_EMIT_INTERVAL_MS || (totalSizeBytes > 0L && received >= totalSizeBytes)) {
+                            lastEmit = now
+                            val elapsedSec = ((now - startedAt) / 1000.0).coerceAtLeast(0.05)
+                            val speed = ((received - existingBytes).coerceAtLeast(0L) / (1024.0 * 1024.0)) / elapsedSec
+                            onProgress(received, speed)
+                        }
+                    }
+                    fos.flush()
+                }
+            }
+            val finalElapsed = ((System.currentTimeMillis() - startedAt) / 1000.0).coerceAtLeast(0.05)
+            val finalSpeed = ((received - existingBytes).coerceAtLeast(0L) / (1024.0 * 1024.0)) / finalElapsed
+            onProgress(received, finalSpeed)
+            dest
+        } catch (_: Exception) {
+            null
+        } finally {
+            outgoingControls.remove(transferId)
+        }
     }
 
     suspend fun streamOutgoingChunks(
         transferId: String,
         uri: Uri,
         sizeBytes: Long,
-        onChunk: suspend (chunkIndex: Int, dataBase64: String, transferredMB: Double, speedMBps: Double) -> Unit,
+        onChunk: suspend (chunkIndex: Int, dataBase64: String, transferredMB: Double, speedMBps: Double, emitUi: Boolean) -> Unit,
         onCompleted: suspend () -> Unit,
         onError: suspend (String) -> Unit
     ) = withContext(Dispatchers.IO) {
         val ctrl = OutgoingControl()
         outgoingControls[transferId] = ctrl
         val startedAt = System.currentTimeMillis()
+        var lastUiEmitMs = 0L
         var bytesSent = 0L
         var index = 0
         try {
@@ -529,7 +698,7 @@ class ChunkedFileTransferEngine(private val context: Context) {
                 while (true) {
                     if (ctrl.cancelled) return@withContext
                     while (ctrl.paused && !ctrl.cancelled) {
-                        delay(160)
+                        delay(120)
                     }
                     if (ctrl.cancelled) return@withContext
 
@@ -538,12 +707,16 @@ class ChunkedFileTransferEngine(private val context: Context) {
                     val slice = if (read == buf.size) buf else buf.copyOf(read)
                     val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
                     bytesSent += read
-                    val elapsedSec = ((System.currentTimeMillis() - startedAt) / 1000.0).coerceAtLeast(0.1)
+                    val now = System.currentTimeMillis()
+                    val elapsedSec = ((now - startedAt) / 1000.0).coerceAtLeast(0.05)
                     val mbSent = bytesSent / (1024.0 * 1024.0)
                     val speed = mbSent / elapsedSec
-                    onChunk(index, b64, mbSent, speed)
+                    val isLast = sizeBytes > 0L && bytesSent >= sizeBytes
+                    val emitUi = isLast || (now - lastUiEmitMs >= PROGRESS_EMIT_INTERVAL_MS)
+                    if (emitUi) lastUiEmitMs = now
+                    onChunk(index, b64, mbSent, speed, emitUi)
                     index++
-                    delay(6)
+                    if (index % 8 == 0) yield()
                 }
             } ?: run {
                 onError("Unable to open file")
@@ -574,28 +747,44 @@ class ChunkedFileTransferEngine(private val context: Context) {
         transferId: String,
         chunkIndex: Int,
         dataBase64: String,
-        totalSizeBytes: Long
-    ): Triple<Int, Double, File?>? {
+        totalSizeBytes: Long,
+        chunkSize: Int = CHUNK_SIZE
+    ): ChunkWriteResult? {
         val assembly = incomingAssemblies[transferId] ?: return null
         val bytes = runCatching { Base64.decode(dataBase64, Base64.DEFAULT) }.getOrNull() ?: return null
         synchronized(assembly) {
-            assembly.raf.seek(chunkIndex.toLong() * CHUNK_SIZE.toLong())
+            val offset = computeChunkOffsetBytes(chunkIndex, chunkSize)
+            assembly.raf.seek(offset)
             assembly.raf.write(bytes)
-            assembly.receivedSet.add(chunkIndex)
-            val count = assembly.receivedSet.size
+            val count = if (!assembly.receivedBits.get(chunkIndex)) {
+                assembly.receivedBits.set(chunkIndex)
+                assembly.receivedCount.incrementAndGet()
+            } else {
+                assembly.receivedCount.get()
+            }
             val done = count >= assembly.totalChunks
-            val elapsed = ((System.currentTimeMillis() - assembly.startedAtMs) / 1000.0).coerceAtLeast(0.1)
-            val approxBytes = if (done && totalSizeBytes > 0) totalSizeBytes else count.toLong() * CHUNK_SIZE.toLong()
+            val now = System.currentTimeMillis()
+            val shouldEmitUi = done || (now - assembly.lastUiEmitMs >= PROGRESS_EMIT_INTERVAL_MS)
+            if (shouldEmitUi) assembly.lastUiEmitMs = now
+            val elapsed = ((now - assembly.startedAtMs) / 1000.0).coerceAtLeast(0.05)
+            val approxBytes = if (done && totalSizeBytes > 0L) totalSizeBytes else count.toLong() * chunkSize.toLong()
             val speed = (approxBytes / (1024.0 * 1024.0)) / elapsed
             if (done) {
                 runCatching { assembly.raf.close() }
                 incomingAssemblies.remove(transferId)
-                return Triple(count, speed, assembly.file)
+                return ChunkWriteResult(count, speed, assembly.file, emitUi = true)
             }
-            return Triple(count, speed, null)
+            return ChunkWriteResult(count, speed, null, emitUi = shouldEmitUi)
         }
     }
 
     fun computeTotalChunks(sizeBytes: Long): Int =
-        ceil(sizeBytes.coerceAtLeast(1L).toDouble() / CHUNK_SIZE.toDouble()).toInt().coerceAtLeast(1)
+        Companion.computeTotalChunks(sizeBytes, CHUNK_SIZE)
 }
+
+data class ChunkWriteResult(
+    val receivedChunks: Int,
+    val speedMBps: Double,
+    val completedFile: File?,
+    val emitUi: Boolean
+)

@@ -764,13 +764,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleFileOffered(data: JSONObject) {
         val scope = data.optString("scope", "dm")
         val meta = JsonParsers.parseFileTransfer(data.optJSONObject("meta"))
-        if (meta != null && meta.senderDeviceId != _ui.value.profile.deviceId) {
-            fileEngine.prepareIncoming(meta)
-        }
         if (scope == "group") {
             data.optJSONObject("groupMessage")?.let { handleIncomingGroupMessage(JsonParsers.parseGroupMessage(it)) }
         } else {
             data.optJSONObject("message")?.let { handleIncomingDirectMessage(JsonParsers.parseDirectMessage(it)) }
+        }
+        if (meta != null && meta.senderDeviceId != _ui.value.profile.deviceId) {
+            val dlPath = meta.downloadUrl
+            if (meta.relayMode == "http" && !dlPath.isNullOrBlank()) {
+                val fullUrl = if (dlPath.startsWith("http")) dlPath else "${_ui.value.localHttpBaseUrl}$dlPath"
+                viewModelScope.launch {
+                    val destFile = fileEngine.downloadFromHostedHttp(
+                        transferId = meta.id,
+                        downloadUrl = fullUrl,
+                        filename = meta.name,
+                        totalSizeBytes = meta.sizeBytes,
+                        onProgress = { bytesReceived, speed ->
+                            val mb = bytesReceived / (1024.0 * 1024.0)
+                            val chunkCount = (bytesReceived / com.offlineconnect.hub.engines.ChunkedFileTransferEngine.CHUNK_SIZE.toLong())
+                                .toInt()
+                                .coerceIn(1, meta.totalChunks.coerceAtLeast(1))
+                            val st = if (meta.sizeBytes > 0L && bytesReceived >= meta.sizeBytes) "completed" else "transferring"
+                            updateFileTransferProgress(meta.id, chunkCount, meta.totalChunks, mb, speed, st)
+                        }
+                    )
+                    if (destFile != null) {
+                        updateFileTransferProgress(
+                            meta.id,
+                            meta.totalChunks,
+                            meta.totalChunks,
+                            meta.sizeBytes / (1024.0 * 1024.0),
+                            0.0,
+                            "completed",
+                            destFile.absolutePath
+                        )
+                    } else {
+                        updateFileTransferStatus(meta.id, "error")
+                    }
+                }
+            } else {
+                fileEngine.prepareIncoming(meta)
+            }
         }
     }
 
@@ -785,7 +819,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val existingSize = findTransferSizeBytes(tid)
         val assembled = fileEngine.writeIncomingChunk(tid, chunkIdx, b64, existingSize)
-        updateFileTransferProgress(tid, assembled?.first ?: (chunkIdx + 1), totalChunks, transferredMB, assembled?.second ?: speed, status, assembled?.third?.absolutePath)
+        if (assembled == null || assembled.emitUi || status == "completed") {
+            updateFileTransferProgress(
+                tid,
+                assembled?.receivedChunks ?: (chunkIdx + 1),
+                totalChunks,
+                transferredMB,
+                assembled?.speedMBps ?: speed,
+                if (assembled?.completedFile != null) "completed" else status,
+                assembled?.completedFile?.absolutePath
+            )
+        }
     }
 
     private fun handleFileControl(data: JSONObject) {
@@ -796,11 +840,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun findTransferSizeBytes(tid: String): Long {
-        _ui.value.directMessages.values.flatten().forEach {
-            if (it.fileTransfer?.id == tid) return it.fileTransfer.sizeBytes
+        _ui.value.directMessages.values.forEach { list ->
+            for (m in list) if (m.fileTransfer?.id == tid) return m.fileTransfer.sizeBytes
         }
-        _ui.value.groupMessages.values.flatten().forEach {
-            if (it.fileTransfer?.id == tid) return it.fileTransfer.sizeBytes
+        _ui.value.groupMessages.values.forEach { list ->
+            for (m in list) if (m.fileTransfer?.id == tid) return m.fileTransfer.sizeBytes
         }
         return 0L
     }
@@ -815,50 +859,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         localFilePath: String? = null
     ) {
         _ui.update { state ->
-            val nextDms = state.directMessages.mapValues { (_, list) ->
-                list.map { m ->
-                    val ft = m.fileTransfer
-                    if (ft != null && ft.id == tid) {
-                        m.copy(fileTransfer = ft.copy(
+            var dmChanged = false
+            var nextDms = state.directMessages
+            for ((threadId, list) in state.directMessages) {
+                val idx = list.indexOfFirst { it.fileTransfer?.id == tid }
+                if (idx >= 0) {
+                    val m = list[idx]
+                    val ft = m.fileTransfer!!
+                    val updatedList = list.toMutableList()
+                    updatedList[idx] = m.copy(
+                        fileTransfer = ft.copy(
                             receivedChunks = receivedChunks,
                             totalChunks = totalChunks.coerceAtLeast(1),
                             transferredMB = transferredMB,
                             speedMBps = speedMBps,
                             status = status,
                             localFilePath = localFilePath ?: ft.localFilePath
-                        ))
-                    } else m
+                        )
+                    )
+                    nextDms = state.directMessages + (threadId to updatedList)
+                    dmChanged = true
+                    break
                 }
             }
-            val nextGms = state.groupMessages.mapValues { (_, list) ->
-                list.map { m ->
-                    val ft = m.fileTransfer
-                    if (ft != null && ft.id == tid) {
-                        m.copy(fileTransfer = ft.copy(
+
+            var gmChanged = false
+            var nextGms = state.groupMessages
+            for ((groupId, list) in state.groupMessages) {
+                val idx = list.indexOfFirst { it.fileTransfer?.id == tid }
+                if (idx >= 0) {
+                    val m = list[idx]
+                    val ft = m.fileTransfer!!
+                    val updatedList = list.toMutableList()
+                    updatedList[idx] = m.copy(
+                        fileTransfer = ft.copy(
                             receivedChunks = receivedChunks,
                             totalChunks = totalChunks.coerceAtLeast(1),
                             transferredMB = transferredMB,
                             speedMBps = speedMBps,
                             status = status,
                             localFilePath = localFilePath ?: ft.localFilePath
-                        ))
-                    } else m
+                        )
+                    )
+                    nextGms = state.groupMessages + (groupId to updatedList)
+                    gmChanged = true
+                    break
                 }
             }
-            state.copy(directMessages = nextDms, groupMessages = nextGms)
+
+            if (!dmChanged && !gmChanged) state
+            else state.copy(directMessages = nextDms, groupMessages = nextGms)
         }
     }
 
     private fun updateFileTransferStatus(tid: String, status: String) {
         _ui.update { state ->
-            val nextDms = state.directMessages.mapValues { (_, list) ->
-                list.map { m ->
-                    if (m.fileTransfer?.id == tid) m.copy(fileTransfer = m.fileTransfer.copy(status = status)) else m
+            var nextDms = state.directMessages
+            for ((threadId, list) in state.directMessages) {
+                val idx = list.indexOfFirst { it.fileTransfer?.id == tid }
+                if (idx >= 0) {
+                    val m = list[idx]
+                    val updatedList = list.toMutableList()
+                    updatedList[idx] = m.copy(fileTransfer = m.fileTransfer!!.copy(status = status))
+                    nextDms = state.directMessages + (threadId to updatedList)
+                    break
                 }
             }
-            val nextGms = state.groupMessages.mapValues { (_, list) ->
-                list.map { m ->
-                    if (m.fileTransfer?.id == tid) m.copy(fileTransfer = m.fileTransfer.copy(status = status)) else m
+            var nextGms = state.groupMessages
+            for ((groupId, list) in state.groupMessages) {
+                val idx = list.indexOfFirst { it.fileTransfer?.id == tid }
+                if (idx >= 0) {
+                    val m = list[idx]
+                    val updatedList = list.toMutableList()
+                    updatedList[idx] = m.copy(fileTransfer = m.fileTransfer!!.copy(status = status))
+                    nextGms = state.groupMessages + (groupId to updatedList)
+                    break
                 }
             }
             state.copy(directMessages = nextDms, groupMessages = nextGms)
@@ -1075,6 +1150,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val transferId = "ft-${UUID.randomUUID().toString().take(10)}"
             val category = ChunkedFileTransferEngine.classifyCategory(meta.name, meta.mimeType)
             val totalChunks = fileEngine.computeTotalChunks(meta.sizeBytes)
+            val useHttpBinaryFastPath = meta.sizeBytes >= ChunkedFileTransferEngine.HTTP_FAST_THRESHOLD_BYTES
+
+            if (useHttpBinaryFastPath) {
+                val downloadPath = if (_ui.value.role == DeviceRole.HOST) {
+                    bridge.registerHostedFile(transferId, uri, meta.name, meta.mimeType, meta.sizeBytes)
+                    "/api/files/download/$transferId"
+                } else {
+                    val preInit = JSONObject()
+                        .put("transferId", transferId)
+                        .put("name", meta.name)
+                        .put("mimeType", meta.mimeType)
+                        .put("sizeBytes", meta.sizeBytes)
+                        .put("totalChunks", totalChunks)
+                        .put("chunkSize", ChunkedFileTransferEngine.CHUNK_SIZE)
+                        .put("category", category)
+                        .put("relayMode", "http")
+                    if (!targetGroupId.isNullOrBlank()) preInit.put("targetGroupId", targetGroupId)
+                    if (!targetPeerId.isNullOrBlank()) preInit.put("targetPeerId", targetPeerId)
+                    ws.emit("file:init", preInit)
+
+                    fileEngine.uploadToHostedHttp(
+                        localHttpBaseUrl = _ui.value.localHttpBaseUrl,
+                        uri = uri,
+                        fileName = meta.name,
+                        mimeType = meta.mimeType,
+                        transferId = transferId,
+                        sizeBytes = meta.sizeBytes,
+                        onProgress = { bytesSent, speed ->
+                            val mb = bytesSent / (1024.0 * 1024.0)
+                            val chunkDone = (bytesSent / ChunkedFileTransferEngine.CHUNK_SIZE.toLong())
+                                .toInt()
+                                .coerceIn(1, totalChunks)
+                            val st = if (bytesSent >= meta.sizeBytes) "completed" else "transferring"
+                            updateFileTransferProgress(transferId, chunkDone, totalChunks, mb, speed, st)
+                        }
+                    )
+                }
+
+                if (!downloadPath.isNullOrBlank()) {
+                    val init = JSONObject()
+                        .put("transferId", transferId)
+                        .put("name", meta.name)
+                        .put("mimeType", meta.mimeType)
+                        .put("sizeBytes", meta.sizeBytes)
+                        .put("totalChunks", totalChunks)
+                        .put("chunkSize", ChunkedFileTransferEngine.CHUNK_SIZE)
+                        .put("category", category)
+                        .put("relayMode", "http")
+                        .put("downloadUrl", downloadPath)
+                    if (!targetGroupId.isNullOrBlank()) init.put("targetGroupId", targetGroupId)
+                    if (!targetPeerId.isNullOrBlank()) init.put("targetPeerId", targetPeerId)
+                    ws.emit("file:init", init)
+                    updateFileTransferProgress(
+                        transferId,
+                        totalChunks,
+                        totalChunks,
+                        meta.sizeBytes / (1024.0 * 1024.0),
+                        0.0,
+                        "completed"
+                    )
+                    return@launch
+                }
+            }
+
             val init = JSONObject()
                 .put("transferId", transferId)
                 .put("name", meta.name)
@@ -1083,23 +1222,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .put("totalChunks", totalChunks)
                 .put("chunkSize", ChunkedFileTransferEngine.CHUNK_SIZE)
                 .put("category", category)
+                .put("relayMode", "chunked")
             if (!targetGroupId.isNullOrBlank()) init.put("targetGroupId", targetGroupId)
             if (!targetPeerId.isNullOrBlank()) init.put("targetPeerId", targetPeerId)
             ws.emit("file:init", init)
 
+            var lastSpeed = 0.0
             fileEngine.streamOutgoingChunks(
                 transferId = transferId,
                 uri = uri,
                 sizeBytes = meta.sizeBytes,
-                onChunk = { index, b64, transferredMB, speed ->
+                onChunk = { index, b64, transferredMB, speed, emitUi ->
+                    lastSpeed = speed
                     val chunkObj = JSONObject()
                         .put("transferId", transferId)
                         .put("chunkIndex", index)
                         .put("dataBase64", b64)
                         .put("speedMBps", speed)
                     ws.emit("file:chunk", chunkObj)
-                    val status = if (index + 1 >= totalChunks) "completed" else "transferring"
-                    updateFileTransferProgress(transferId, index + 1, totalChunks, transferredMB, speed, status)
+                    if (emitUi) {
+                        val status = if (index + 1 >= totalChunks) "completed" else "transferring"
+                        updateFileTransferProgress(transferId, index + 1, totalChunks, transferredMB, speed, status)
+                    }
                 },
                 onCompleted = {
                     updateFileTransferProgress(
@@ -1107,7 +1251,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         totalChunks,
                         totalChunks,
                         meta.sizeBytes / (1024.0 * 1024.0),
-                        8.0,
+                        lastSpeed.coerceAtLeast(1.0),
                         "completed"
                     )
                 },

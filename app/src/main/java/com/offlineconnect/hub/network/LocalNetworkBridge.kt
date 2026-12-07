@@ -281,31 +281,31 @@ class LocalNetworkBridge(private val context: Context) {
     suspend fun compressImageUriToDataUrl(uri: Uri, maxDim: Int = 1280, quality: Int = 78): String? =
         withContext(Dispatchers.IO) {
             runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
-                    val rawBytes = input.readBytes()
-                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
-                    var sample = 1
-                    while (opts.outWidth / sample > maxDim * 2 || opts.outHeight / sample > maxDim * 2) {
-                        sample *= 2
-                    }
-                    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
-                        ?: return@runCatching null
-                    val scale = minOf(1f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).toFloat())
-                    val targetW = (bmp.width * scale).roundToInt().coerceAtLeast(1)
-                    val targetH = (bmp.height * scale).roundToInt().coerceAtLeast(1)
-                    val scaled = if (scale < 0.99f) {
-                        Bitmap.createScaledBitmap(bmp, targetW, targetH, true).also {
-                            if (it !== bmp) bmp.recycle()
-                        }
-                    } else bmp
-                    val out = ByteArrayOutputStream()
-                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                    if (scaled !== bmp) scaled.recycle()
-                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                    "data:image/jpeg;base64,$b64"
+                    BitmapFactory.decodeStream(input, null, opts)
+                } ?: return@runCatching null
+                var sample = 1
+                while (opts.outWidth / sample > maxDim * 2 || opts.outHeight / sample > maxDim * 2) {
+                    sample *= 2
                 }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    BitmapFactory.decodeStream(input, null, decodeOpts)
+                } ?: return@runCatching null
+                val scale = minOf(1f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).toFloat())
+                val targetW = (bmp.width * scale).roundToInt().coerceAtLeast(1)
+                val targetH = (bmp.height * scale).roundToInt().coerceAtLeast(1)
+                val scaled = if (scale < 0.99f) {
+                    Bitmap.createScaledBitmap(bmp, targetW, targetH, true).also {
+                        if (it !== bmp) bmp.recycle()
+                    }
+                } else bmp
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                if (scaled !== bmp) scaled.recycle()
+                val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                "data:image/jpeg;base64,$b64"
             }.getOrNull()
         }
 
@@ -318,6 +318,7 @@ class LocalNetworkBridge(private val context: Context) {
         treeUriString: String? = null
     ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
+            val copyBufferSize = 524288
             val openStream: () -> InputStream? = {
                 when {
                     sourceBytes != null -> sourceBytes.inputStream()
@@ -325,7 +326,7 @@ class LocalNetworkBridge(private val context: Context) {
                     !downloadUrl.isNullOrBlank() -> {
                         val conn = URL(downloadUrl).openConnection() as HttpURLConnection
                         conn.connectTimeout = 8000
-                        conn.readTimeout = 30000
+                        conn.readTimeout = 60000
                         conn.inputStream
                     }
                     else -> null
@@ -344,7 +345,7 @@ class LocalNetworkBridge(private val context: Context) {
                 )
                 if (createdUri != null) {
                     appContext.contentResolver.openOutputStream(createdUri)?.use { out ->
-                        openStream()?.use { inp -> inp.copyTo(out) } ?: return@withContext false
+                        openStream()?.use { inp -> inp.copyTo(out, copyBufferSize) } ?: return@withContext false
                     }
                     return@withContext true
                 }
@@ -361,7 +362,7 @@ class LocalNetworkBridge(private val context: Context) {
                 val destUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: return@withContext false
                 resolver.openOutputStream(destUri)?.use { out ->
-                    openStream()?.use { inp -> inp.copyTo(out) } ?: return@withContext false
+                    openStream()?.use { inp -> inp.copyTo(out, copyBufferSize) } ?: return@withContext false
                 }
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
@@ -372,7 +373,7 @@ class LocalNetworkBridge(private val context: Context) {
                 dir.mkdirs()
                 val dest = File(dir, filename)
                 FileOutputStream(dest).use { out ->
-                    openStream()?.use { inp -> inp.copyTo(out) } ?: return@withContext false
+                    openStream()?.use { inp -> inp.copyTo(out, copyBufferSize) } ?: return@withContext false
                 }
                 true
             }

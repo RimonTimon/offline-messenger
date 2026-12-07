@@ -56,6 +56,12 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
+
     packaging {
         resources {
             excludes += listOf(
@@ -111,4 +117,9 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.nanohttpd)
     implementation(libs.java.websocket)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core.ktx)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

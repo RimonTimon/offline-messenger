@@ -213,12 +213,15 @@ internal fun MainViewModel.handleFeatureAndCallEvent(event: String, data: JSONOb
         }
         "cctv:video_frame" -> {
             val pid = data.optString("fromPeerId", "")
-            val bmp = CameraFrameEncoder.decodeBase64ToBitmap(data.optString("frameBase64", ""))
-            if (pid.isNotBlank() && bmp != null) {
-                _ui.update { state ->
-                    val old = state.cctvFeeds[pid]
-                    val nextFeeds = if (old != null) state.cctvFeeds + (pid to old.copy(status = "live")) else state.cctvFeeds
-                    state.copy(cctvFrames = state.cctvFrames + (pid to bmp), cctvFeeds = nextFeeds)
+            val rawFrame = data.optString("frameBase64", "")
+            if (pid.isNotBlank() && rawFrame.isNotBlank()) {
+                viewModelScope.launch(Dispatchers.Default) {
+                    val bmp = CameraFrameEncoder.decodeBase64ToBitmap(rawFrame) ?: return@launch
+                    _ui.update { state ->
+                        val old = state.cctvFeeds[pid]
+                        val nextFeeds = if (old != null) state.cctvFeeds + (pid to old.copy(status = "live")) else state.cctvFeeds
+                        state.copy(cctvFrames = state.cctvFrames + (pid to bmp), cctvFeeds = nextFeeds)
+                    }
                 }
             }
         }
@@ -269,16 +272,22 @@ internal fun MainViewModel.handleFeatureAndCallEvent(event: String, data: JSONOb
         }
         "webrtc:video_frame" -> {
             val fromId = data.optString("fromPeerId", "")
-            if (_ui.value.activeCall?.peerId == fromId) {
-                val bmp = CameraFrameEncoder.decodeBase64ToBitmap(data.optString("frameBase64", ""))
-                if (bmp != null) _ui.update { it.copy(remoteCallBitmap = bmp) }
+            val rawFrame = data.optString("frameBase64", "")
+            if (_ui.value.activeCall?.peerId == fromId && rawFrame.isNotBlank()) {
+                viewModelScope.launch(Dispatchers.Default) {
+                    val bmp = CameraFrameEncoder.decodeBase64ToBitmap(rawFrame) ?: return@launch
+                    _ui.update { it.copy(remoteCallBitmap = bmp) }
+                }
             }
         }
         "webrtc:screen_frame" -> {
             val fromId = data.optString("fromPeerId", "")
-            if (_ui.value.activeCall?.peerId == fromId) {
-                val bmp = CameraFrameEncoder.decodeBase64ToBitmap(data.optString("dataUrl", ""))
-                if (bmp != null) _ui.update { it.copy(remoteScreenBitmap = bmp) }
+            val rawFrame = data.optString("dataUrl", "")
+            if (_ui.value.activeCall?.peerId == fromId && rawFrame.isNotBlank()) {
+                viewModelScope.launch(Dispatchers.Default) {
+                    val bmp = CameraFrameEncoder.decodeBase64ToBitmap(rawFrame) ?: return@launch
+                    _ui.update { it.copy(remoteScreenBitmap = bmp) }
+                }
             }
         }
         "webrtc:screen_share" -> {
@@ -338,9 +347,11 @@ internal fun MainViewModel.handleFeatureAndCallEvent(event: String, data: JSONOb
         "gcall:video_frame", "gcall:screen_frame" -> {
             val fromId = data.optString("fromPeerId", "")
             val raw = data.optString("frameBase64", data.optString("dataUrl", ""))
-            val bmp = CameraFrameEncoder.decodeBase64ToBitmap(raw)
-            if (fromId.isNotBlank() && bmp != null) {
-                _ui.update { it.copy(groupCallFrames = it.groupCallFrames + (fromId to bmp)) }
+            if (fromId.isNotBlank() && raw.isNotBlank()) {
+                viewModelScope.launch(Dispatchers.Default) {
+                    val bmp = CameraFrameEncoder.decodeBase64ToBitmap(raw) ?: return@launch
+                    _ui.update { it.copy(groupCallFrames = it.groupCallFrames + (fromId to bmp)) }
+                }
             }
         }
         "gcall:audio_frame" -> {
@@ -675,10 +686,12 @@ fun MainViewModel.startBuiltInBeatTrack() {
 fun MainViewModel.uploadSyncMusicUri(uri: Uri) {
     viewModelScope.launch(Dispatchers.IO) {
         val meta = bridge.readPickedFileMeta(uri)
-        val rawBytes = getApplication<android.app.Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
         val cacheOut = File(getApplication<android.app.Application>().cacheDir, "sync_music_host_${System.currentTimeMillis()}")
-        FileOutputStream(cacheOut).use { it.write(rawBytes) }
+        getApplication<android.app.Application>().contentResolver.openInputStream(uri)?.use { inp ->
+            FileOutputStream(cacheOut).use { fos -> inp.copyTo(fos, 65536) }
+        } ?: return@launch
         musicAssembledFile = cacheOut
+        val totalSize = cacheOut.length()
 
         val durSec = runCatching {
             val mmr = MediaMetadataRetriever()
@@ -689,7 +702,7 @@ fun MainViewModel.uploadSyncMusicUri(uri: Uri) {
         }.getOrDefault(180.0)
 
         val chunkSize = 48 * 1024
-        val totalChunks = ((rawBytes.size + chunkSize - 1) / chunkSize).coerceAtLeast(1)
+        val totalChunks = ((totalSize + chunkSize - 1L) / chunkSize).toInt().coerceAtLeast(1)
         val trackId = "trk-${UUID.randomUUID().toString().take(8)}"
 
         ws.emit(
@@ -698,21 +711,24 @@ fun MainViewModel.uploadSyncMusicUri(uri: Uri) {
                 .put("trackId", trackId)
                 .put("title", meta.name.substringBeforeLast("."))
                 .put("mimeType", meta.mimeType)
-                .put("sizeBytes", rawBytes.size.toLong())
+                .put("sizeBytes", totalSize)
                 .put("durationSec", durSec)
                 .put("totalChunks", totalChunks)
                 .put("isBuiltInBeat", false)
         )
 
+        val buf = ByteArray(chunkSize)
         var idx = 0
-        var off = 0
-        while (off < rawBytes.size) {
-            val end = minOf(rawBytes.size, off + chunkSize)
-            val b64 = Base64.encodeToString(rawBytes.copyOfRange(off, end), Base64.NO_WRAP)
-            ws.emit("music:track_chunk", JSONObject().put("trackId", trackId).put("index", idx).put("dataBase64", b64))
-            idx++
-            off = end
-            kotlinx.coroutines.delay(8)
+        cacheOut.inputStream().use { inp ->
+            while (true) {
+                val read = inp.read(buf)
+                if (read <= 0) break
+                val slice = if (read == buf.size) buf else buf.copyOf(read)
+                val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
+                ws.emit("music:track_chunk", JSONObject().put("trackId", trackId).put("index", idx).put("dataBase64", b64))
+                idx++
+                kotlinx.coroutines.delay(4)
+            }
         }
     }
 }
